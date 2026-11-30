@@ -179,14 +179,32 @@ extends:
                   scriptLocation: inlineScript
                   inlineScript: |
                     set -euo pipefail
-                    az storage blob upload \
-                      --account-name "$(StorageAccountName)" \
-                      --container-name drops \
-                      --name "$(PartnerDropFolder)/$(Language)/$(PackageVersion)/$(TarballName)" \
-                      --file "$(Pipeline.Workspace)/partner-drop/$(TarballName)" \
-                      --auth-mode login \
-                      --overwrite false \
+                    BLOB_ARGS=(
+                      --account-name "$(StorageAccountName)"
+                      --container-name drops
+                      --name "$(PartnerDropFolder)/$(Language)/$(PackageVersion)/$(TarballName)"
+                      --auth-mode login
                       --only-show-errors
+                    )
+                    TARBALL="$(Pipeline.Workspace)/partner-drop/$(TarballName)"
+                    EXISTS=$(az storage blob exists "${BLOB_ARGS[@]}" --query exists --output tsv)
+                    if [ "$EXISTS" = true ]; then
+                      EXISTING_TARBALL=$(mktemp)
+                      trap 'rm -f "$EXISTING_TARBALL"' EXIT
+                      az storage blob download "${BLOB_ARGS[@]}" \
+                        --file "$EXISTING_TARBALL" --overwrite true --no-progress
+                      if ! cmp "$TARBALL" "$EXISTING_TARBALL"; then
+                        echo "##vso[task.logissue type=error]Existing partner drop does not match the pipeline artifact; refusing to overwrite it."
+                        exit 1
+                      fi
+                      echo "Identical partner drop already exists; continuing without upload."
+                    elif [ "$EXISTS" = false ]; then
+                      az storage blob upload "${BLOB_ARGS[@]}" \
+                        --file "$TARBALL" --overwrite false
+                    else
+                      echo "##vso[task.logissue type=error]Unexpected blob existence result; refusing to upload."
+                      exit 1
+                    fi
 
               - task: GitHubRelease@1
                 displayName: Create GitHub release
