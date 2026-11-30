@@ -54,7 +54,7 @@ extends:
                 - output: pipelineArtifact
                   displayName: Publish release artifacts
                   targetPath: $(Build.ArtifactStagingDirectory)/partner-drop
-                  artifactName: partner-drop-$(Build.BuildId)
+                  artifactName: build-artifacts-$(Build.BuildId)
             steps:
               - checkout: self
                 persistCredentials: false
@@ -154,7 +154,7 @@ extends:
               isProduction: true
               inputs:
                 - input: pipelineArtifact
-                  artifactName: partner-drop-$(Build.BuildId)
+                  artifactName: build-artifacts-$(Build.BuildId)
                   targetPath: $(Pipeline.Workspace)/partner-drop
             steps:
               - checkout: none
