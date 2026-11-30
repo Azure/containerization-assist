@@ -4,10 +4,6 @@ trigger: none
 pr: none
 
 parameters:
-  - name: npmRegistry
-    displayName: Approved Azure Artifacts npm registry URL
-    type: string
-    default: $(AZURE_ARTIFACTS_FEED)
   - name: fixtures
     type: string
     default: test/fixtures/legacy-java/spring-boot-rest-api,test/fixtures/legacy-java/spring-mvc-war,test/fixtures/legacy-java/ejb-ant-monolith,test/fixtures/legacy-java/wildfly-container-quickstart
@@ -63,9 +59,8 @@ extends:
           - job: gradient
             displayName: Gradient sweep
             variables:
-              NPM_CONFIG_REGISTRY: ${{ parameters.npmRegistry }}
-              NPM_CONFIG_USERCONFIG: $(Agent.TempDirectory)/ca-eval.npmrc
-              NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+              # Temporary until the authenticated team feed is configured.
+              NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
               NPM_CONFIG_CACHE: $(Agent.TempDirectory)/ca-npm-cache-$(System.JobId)-$(System.JobAttempt)
             timeoutInMinutes: ${{ parameters.timeoutInMinutes }}
             templateContext:
@@ -98,7 +93,11 @@ extends:
                   AZURE_FOUNDRY_API_KEY: $(AZURE_FOUNDRY_API_KEY)
                   AZURE_FOUNDRY_ENDPOINT: $(AZURE_FOUNDRY_ENDPOINT)
 
-              - template: /.azure-pipelines/templates/npm-ci.yml@self
+              - bash: |
+                  set -euo pipefail
+                  npm ci
+                  git diff --exit-code -- package.json package-lock.json
+                displayName: Restore locked dependencies through configured registry
 
               - script: npm run build
                 displayName: Build project

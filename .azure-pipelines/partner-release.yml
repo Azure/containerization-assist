@@ -3,10 +3,6 @@ trigger: none
 pr: none
 
 parameters:
-  - name: npmRegistry
-    displayName: Approved Azure Artifacts npm registry URL
-    type: string
-    default: $(AZURE_ARTIFACTS_FEED)
   - name: publish
     displayName: Publish partner drop and create GitHub release
     type: boolean
@@ -50,9 +46,8 @@ extends:
           - job: Build
             displayName: Build Partner Drop
             variables:
-              NPM_CONFIG_REGISTRY: ${{ parameters.npmRegistry }}
-              NPM_CONFIG_USERCONFIG: $(Agent.TempDirectory)/ca-official.npmrc
-              NPM_CONFIG_REPLACE_REGISTRY_HOST: npmjs
+              # Temporary until the authenticated team feed is configured.
+              NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
               NPM_CONFIG_CACHE: $(Agent.TempDirectory)/ca-npm-cache-$(System.JobId)-$(System.JobAttempt)
             templateContext:
               outputs:
@@ -69,7 +64,11 @@ extends:
                 inputs:
                   versionSpec: $(NodeVersion)
 
-              - template: /.azure-pipelines/templates/npm-ci.yml@self
+              - bash: |
+                  set -euo pipefail
+                  npm ci
+                  git diff --exit-code -- package.json package-lock.json
+                displayName: Restore locked dependencies through configured registry
 
               - script: npm run build
                 displayName: Build project
