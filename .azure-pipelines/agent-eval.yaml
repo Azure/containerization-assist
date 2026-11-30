@@ -5,9 +5,9 @@ pr: none
 
 parameters:
   - name: npmRegistry
-    displayName: Approved CFS-backed Azure Artifacts npm registry URL
+    displayName: Approved Azure Artifacts npm registry URL
     type: string
-    default: https://pkgs.dev.azure.com/AzureContainerUpstream/Kubernetes/_packaging/Kubernetes_PublicPackages/npm/registry/
+    default: $(AZURE_ARTIFACTS_FEED)
   - name: fixtures
     type: string
     default: test/fixtures/legacy-java/spring-boot-rest-api,test/fixtures/legacy-java/spring-mvc-war,test/fixtures/legacy-java/ejb-ant-monolith,test/fixtures/legacy-java/wildfly-container-quickstart

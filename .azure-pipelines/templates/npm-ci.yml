@@ -8,7 +8,7 @@ steps:
       try {
         registry = new URL(value);
       } catch {
-        throw new Error('Set npmRegistry to the approved CFS-backed Azure Artifacts npm registry URL.');
+        throw new Error('Set the AZURE_ARTIFACTS_FEED pipeline variable (or the npmRegistry parameter) to the approved Azure Artifacts npm registry URL.');
       }
       if (registry.protocol !== 'https:' ||
           !(registry.hostname === 'pkgs.dev.azure.com' ||
