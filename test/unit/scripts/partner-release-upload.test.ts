@@ -10,17 +10,22 @@ const pipeline: {
     parameters: {
       stages: Array<{
         jobs: Array<{
-          steps: Array<{ displayName?: string; inputs?: { inlineScript?: string } }>;
+          steps: Array<{
+            task?: string;
+            displayName?: string;
+            inputs?: { inlineScript?: string; assets?: string; tagSource?: string; tag?: string };
+          }>;
         }>;
       }>;
     };
   };
 } = parse(readFileSync('.azure-pipelines/partner-release.yml', 'utf8'));
-const uploadScript = pipeline.extends.parameters.stages
+const steps = pipeline.extends.parameters.stages
   .flatMap((stage) => stage.jobs)
-  .flatMap((job) => job.steps)
-  .find((step) => step.displayName === 'Upload tarball to partner drop storage')
-  ?.inputs?.inlineScript;
+  .flatMap((job) => job.steps);
+const uploadScript = steps.find(
+  (step) => step.displayName === 'Upload tarball to partner drop storage',
+)?.inputs?.inlineScript;
 if (!uploadScript) {
   throw new Error('Missing partner drop upload script');
 }
@@ -74,6 +79,16 @@ az() {
 
 describe('partner release upload', () => {
   const directories: string[] = [];
+
+  it('creates the versioned GitHub release with the downloaded tarball attached', () => {
+    expect(steps.find((step) => step.task === 'GitHubRelease@1')?.inputs).toEqual(
+      expect.objectContaining({
+        tagSource: 'userSpecifiedTag',
+        tag: '$(PackageVersion)',
+        assets: '$(Pipeline.Workspace)/partner-drop/$(TarballName)',
+      }),
+    );
+  });
 
   afterEach(() => {
     for (const directory of directories.splice(0)) {

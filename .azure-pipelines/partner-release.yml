@@ -213,10 +213,11 @@ extends:
                   repositoryName: $(Build.Repository.Name)
                   action: create
                   target: $(Build.SourceVersion)
-                  tagSource: userGivenTag
+                  tagSource: userSpecifiedTag
                   tag: $(PackageVersion)
                   title: $(PackageVersion)
                   releaseNotesFilePath: $(Pipeline.Workspace)/partner-drop/release-notes.md
+                  assets: $(Pipeline.Workspace)/partner-drop/$(TarballName)
                   isDraft: false
                   isPreRelease: $(IsPrerelease)
                   addChangeLog: false
