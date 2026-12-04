@@ -2,6 +2,16 @@
 
 Instructions for AI coding agents working on this repository.
 
+## Release changelog
+
+For every release, prepend a `## [<version>]` section to [CHANGELOG.md](CHANGELOG.md).
+Summarize changes since the previous release tag and include PR numbers. When updating an
+open release PR, refresh its existing section to cover changes merged since it was opened.
+
+Run `npm run changelog-sync` to apply the heading's version to `package.json`,
+`package-lock.json`, and `server.json`. Verify with `npx tsx scripts/validate-version-sync.ts`.
+See the [release workflow](.github/skills/ca-release/SKILL.md) for the full procedure.
+
 ## Build Verification Before Pushing
 
 This project produces **two build targets** (ESM and CJS) with different TypeScript configs.
