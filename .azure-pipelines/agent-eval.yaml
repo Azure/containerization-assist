@@ -58,6 +58,10 @@ extends:
         jobs:
           - job: gradient
             displayName: Gradient sweep
+            variables:
+              # Temporary until the authenticated team feed is configured.
+              NPM_CONFIG_REGISTRY: https://packagefeedproxy.microsoft.io/npm/
+              NPM_CONFIG_CACHE: $(Agent.TempDirectory)/ca-npm-cache-$(System.JobId)-$(System.JobAttempt)
             timeoutInMinutes: ${{ parameters.timeoutInMinutes }}
             templateContext:
               outputs:
@@ -89,17 +93,11 @@ extends:
                   AZURE_FOUNDRY_API_KEY: $(AZURE_FOUNDRY_API_KEY)
                   AZURE_FOUNDRY_ENDPOINT: $(AZURE_FOUNDRY_ENDPOINT)
 
-              # Route this build's install through the CFS proxy (1ES agents
-              # block npmjs). Lockfile 'resolved' URLs are rewritten, then
-              # restored so the working tree stays pristine.
-              - script: |
+              - bash: |
                   set -euo pipefail
-                  backup="package-lock.json.bak"
-                  cp package-lock.json "$backup"
-                  trap 'mv -f "$backup" package-lock.json' EXIT
-                  sed -i 's#https://registry\.npmjs\.org/#https://packagefeedproxy.microsoft.io/npm/#g' package-lock.json
-                  NPM_CONFIG_REGISTRY=https://packagefeedproxy.microsoft.io/npm/ NPM_CONFIG_ALWAYS_AUTH=true npm ci
-                displayName: Install dependencies via CFS proxy (1ES agents block public registry)
+                  npm ci
+                  git diff --exit-code -- package.json package-lock.json
+                displayName: Restore locked dependencies through configured registry
 
               - script: npm run build
                 displayName: Build project
