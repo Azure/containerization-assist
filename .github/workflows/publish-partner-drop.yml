@@ -39,15 +39,14 @@ jobs:
           echo "Version=$VERSION"
           echo "current-version=$VERSION" >> $GITHUB_OUTPUT
 
+      - name: Create package tarball
+        run: npm pack
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
         with:
           name: build-artifacts-${{ github.run_id }}
-          path: |
-            dist/
-            dist-cjs/
-            package.json
-            package-lock.json
+          path: containerization-assist-mcp-*.tgz
           retention-days: 1
 
       outputs:
@@ -89,12 +88,9 @@ jobs:
         with:
           node-version: 22
 
-      - name: Create package tarball
-        run: npm pack
-
       - name: Create a Release
         id: create_release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
             tag_name: ${{ needs.Build.outputs.current-version }}
             name: ${{ needs.Build.outputs.current-version }}
