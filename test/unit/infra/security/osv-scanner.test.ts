@@ -147,6 +147,26 @@ describe('OSV Scanner', () => {
   });
 
   describe('pom.xml parsing', () => {
+    it('reports malformed compressed archives without rejecting or treating them as missing POMs', async () => {
+      const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
+      // Gzip magic and compression method, with the rest of the header/body missing.
+      // Exercise the real tar decompressor rather than mocking extraction errors.
+      const malformedArchive = Buffer.from([0x1f, 0x8b, 0x08]);
+
+      await expect(parseMavenPackages(malformedArchive, '/pom.xml', mockLogger)).resolves.toEqual(
+        [],
+      );
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        { path: '/pom.xml', error: expect.stringMatching(/\S/) },
+        'Failed to parse pom.xml',
+      );
+      expect(mockLogger.debug).not.toHaveBeenCalledWith(
+        { path: '/pom.xml' },
+        'pom.xml not found in tar',
+      );
+    });
+
     // Helper to create a tar archive with pom.xml
     async function createTarWithPom(pomContent: string): Promise<Buffer> {
       const tar = await import('tar');
