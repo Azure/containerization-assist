@@ -7,7 +7,7 @@ on:
     branches: [ main, develop ]
 
 env:
-  NODE_VERSION: '22'
+  NODE_VERSION: '22.22.1'
 
 jobs:
   # Single test job with all essential validations
@@ -44,7 +44,11 @@ jobs:
             build-${{ runner.os }}-
 
       - name: Install dependencies
-        run: npm ci
+        run: npm ci --engine-strict
+
+      - name: Verify pre-commit staging isolation
+        if: runner.os == 'Linux'
+        run: node scripts/test-lint-staged-isolation.cjs
 
       - name: Install OPA CLI
         if: runner.os == 'Linux'
