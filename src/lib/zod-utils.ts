@@ -14,9 +14,11 @@ export function extractSchemaShape(schema: z.ZodTypeAny): ZodRawShape {
     return schema.shape;
   }
 
-  // Transforms are pipes; expose the object accepted as input, not its output.
-  if (schema instanceof z.ZodPipe && schema.in instanceof z.ZodType) {
-    return extractSchemaShape(schema.in);
+  if (schema instanceof z.ZodPipe) {
+    // Preprocessing starts with a bare transform and validates against the
+    // output schema. Ordinary transforms must retain their input object shape.
+    const inner = schema.in instanceof z.ZodTransform ? schema.out : schema.in;
+    return inner instanceof z.ZodType ? extractSchemaShape(inner) : {};
   }
 
   if (

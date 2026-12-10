@@ -78,6 +78,18 @@ export function convertZodToJsonSchema(
 ): JsonSchema7Type {
   const opts = { ...defaultOptions, ...options };
 
+  // Named metadata forces definition extraction even with reused: 'inline'.
+  // Give this conversion a metadata view without IDs, preserving descriptions,
+  // examples and other annotations without mutating Zod's global registry.
+  const metadata = z.registry<z.GlobalMeta>();
+  metadata.get = (input) => {
+    const original = z.globalRegistry.get(input);
+    if (!original) return undefined;
+    const annotations = { ...original };
+    delete annotations.id;
+    return annotations;
+  };
+
   const result = z.toJSONSchema(schema, {
     // Draft 7 output is also valid in the supported 2019-09 subset. Generating
     // as Draft 7 avoids unsupported-target fallbacks that can drop constraints.
@@ -85,6 +97,7 @@ export function convertZodToJsonSchema(
     io: 'input',
     reused: opts.$refStrategy === 'none' ? 'inline' : 'ref',
     cycles: opts.$refStrategy === 'none' ? 'throw' : 'ref',
+    ...(opts.$refStrategy === 'none' ? { metadata } : {}),
     override: ({ zodSchema, jsonSchema }) => {
       if (zodSchema instanceof z.ZodObject && !zodSchema.def.catchall) {
         // Preserve the existing opt-in closed-object schema behavior.

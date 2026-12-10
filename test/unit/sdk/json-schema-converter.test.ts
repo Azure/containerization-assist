@@ -63,6 +63,64 @@ describe('native Zod 4 JSON Schema conversion', () => {
     expect(extractSchemaShape(z.string())).toEqual({});
   });
 
+  it('extracts preprocessed object fields through wrappers and subsequent transforms', () => {
+    const object = z.object({ path: z.string().min(1) });
+    const preprocessed = z.preprocess((value) => value, object);
+    const wrapped = z.preprocess((value) => value, object.optional());
+    const transformed = preprocessed.transform((value) => value.path);
+
+    for (const schema of [preprocessed, wrapped, transformed]) {
+      const registered = z.object(extractSchemaShape(schema));
+      expect(registered.safeParse({ path: '/repo' }).success).toBe(true);
+      expect(registered.safeParse({}).success).toBe(false);
+      expect(registered.safeParse({ path: '' }).success).toBe(false);
+    }
+    // An ordinary object-to-object transform must still register its INPUT fields.
+    const renamed = object.transform((value) => ({ renamed: value.path }));
+    expect(Object.keys(extractSchemaShape(renamed))).toEqual(['path']);
+    expect(extractSchemaShape(z.string().transform((path) => ({ path })))).toEqual({});
+  });
+
+  it('inlines named and reused schemas while preserving their non-ID metadata', () => {
+    const name = z
+      .string()
+      .min(2)
+      .meta({
+        id: 'ca-inline-name',
+        title: 'Customer name',
+        description: 'At least two characters',
+        examples: ['Ada'],
+      });
+    const schema = z.object({ first: name, second: name }).meta({
+      id: 'ca-inline-root',
+      description: 'Named input object',
+    });
+    const json = convertZodToJsonSchema(schema);
+
+    expect(JSON.stringify(json)).not.toContain('"$ref"');
+    expect(json).not.toHaveProperty('definitions');
+    expect(json).not.toHaveProperty('$defs');
+    expect(json.description).toBe('Named input object');
+    expect(json.properties?.first).toMatchObject({
+      type: 'string',
+      minLength: 2,
+      title: 'Customer name',
+      description: 'At least two characters',
+      examples: ['Ada'],
+    });
+    const validate = new Ajv().compile(json);
+    expect(validate({ first: 'Ada', second: 'Bo' })).toBe(true);
+    expect(validate({ first: 'A', second: 'Bo' })).toBe(false);
+    expect(validate({ first: 'Ada' })).toBe(false);
+
+    // Inline conversion must not mutate global metadata or affect later ref mode.
+    expect(name.meta()?.id).toBe('ca-inline-name');
+    expect(schema.meta()?.id).toBe('ca-inline-root');
+    expect(JSON.stringify(convertZodToJsonSchema(schema, { $refStrategy: 'root' }))).toContain(
+      '"$ref"',
+    );
+  });
+
   it('keeps the 2019-09 target and its input constraints', () => {
     const json = convertZodToJsonSchema(z.object({ name: z.string().min(2) }), {
       target: 'jsonSchema2019-09',
