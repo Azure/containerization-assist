@@ -61,9 +61,7 @@ describe('OSV Scanner', () => {
 
     it('should return failure when OSV API is not accessible', async () => {
       // Mock fetch to simulate network error
-      global.fetch = jest.fn(() =>
-        Promise.reject(new Error('Network error')),
-      ) as jest.Mock;
+      global.fetch = jest.fn(() => Promise.reject(new Error('Network error'))) as jest.Mock;
 
       const result = await checkOSVAvailability(mockLogger);
 
@@ -76,9 +74,7 @@ describe('OSV Scanner', () => {
 
     it('should provide helpful guidance when API is unavailable', async () => {
       // Mock fetch to simulate network error
-      global.fetch = jest.fn(() =>
-        Promise.reject(new Error('ECONNREFUSED')),
-      ) as jest.Mock;
+      global.fetch = jest.fn(() => Promise.reject(new Error('ECONNREFUSED'))) as jest.Mock;
 
       const result = await checkOSVAvailability(mockLogger);
 
@@ -151,6 +147,26 @@ describe('OSV Scanner', () => {
   });
 
   describe('pom.xml parsing', () => {
+    it('reports malformed compressed archives without rejecting or treating them as missing POMs', async () => {
+      const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
+      // Gzip magic and compression method, with the rest of the header/body missing.
+      // Exercise the real tar decompressor rather than mocking extraction errors.
+      const malformedArchive = Buffer.from([0x1f, 0x8b, 0x08]);
+
+      await expect(parseMavenPackages(malformedArchive, '/pom.xml', mockLogger)).resolves.toEqual(
+        [],
+      );
+      expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+      expect(mockLogger.warn).toHaveBeenCalledWith(
+        { path: '/pom.xml', error: expect.stringMatching(/\S/) },
+        'Failed to parse pom.xml',
+      );
+      expect(mockLogger.debug).not.toHaveBeenCalledWith(
+        { path: '/pom.xml' },
+        'pom.xml not found in tar',
+      );
+    });
+
     // Helper to create a tar archive with pom.xml
     async function createTarWithPom(pomContent: string): Promise<Buffer> {
       const tar = await import('tar');
@@ -166,21 +182,12 @@ describe('OSV Scanner', () => {
       const pomPath = join(tempDir, 'pom.xml');
       await writeFile(pomPath, pomContent);
 
-      // Create tar in memory
-      const chunks: Buffer[] = [];
-      const tarStream = tar.c({ cwd: tempDir, gzip: false }, ['pom.xml']);
-
-      return new Promise((resolve, reject) => {
-        tarStream.on('data', (chunk: Buffer) => chunks.push(chunk));
-        tarStream.on('end', async () => {
-          await rm(tempDir, { recursive: true, force: true });
-          resolve(Buffer.concat(chunks));
-        });
-        tarStream.on('error', async (err: Error) => {
-          await rm(tempDir, { recursive: true, force: true });
-          reject(err);
-        });
-      });
+      try {
+        const archive = tar.create({ cwd: tempDir, gzip: false }, ['pom.xml']);
+        return Buffer.from(await new Response(archive).arrayBuffer());
+      } finally {
+        await rm(tempDir, { recursive: true, force: true });
+      }
     }
 
     it('should parse simple pom.xml with dependencies', async () => {
@@ -207,20 +214,22 @@ describe('OSV Scanner', () => {
 
       const tarBuffer = await createTarWithPom(pomXml);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       expect(packages).toBeDefined();
       expect(packages.length).toBe(2);
-      
+
       // Check Spring Boot dependency
-      const springBoot = packages.find(p => p.name === 'org.springframework.boot:spring-boot-starter-web');
+      const springBoot = packages.find(
+        (p) => p.name === 'org.springframework.boot:spring-boot-starter-web',
+      );
       expect(springBoot).toBeDefined();
       expect(springBoot?.version).toBe('2.7.0');
       expect(springBoot?.ecosystem).toBe('Maven');
-      
+
       // Check JUnit dependency
-      const junit = packages.find(p => p.name === 'junit:junit');
+      const junit = packages.find((p) => p.name === 'junit:junit');
       expect(junit).toBeDefined();
       expect(junit?.version).toBe('4.13.2');
       expect(junit?.ecosystem).toBe('Maven');
@@ -248,13 +257,15 @@ describe('OSV Scanner', () => {
 
       const tarBuffer = await createTarWithPom(pomXml);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       expect(packages).toBeDefined();
       expect(packages.length).toBe(1);
-      
-      const springBootDeps = packages.find(p => p.name === 'org.springframework.boot:spring-boot-dependencies');
+
+      const springBootDeps = packages.find(
+        (p) => p.name === 'org.springframework.boot:spring-boot-dependencies',
+      );
       expect(springBootDeps).toBeDefined();
       expect(springBootDeps?.version).toBe('2.7.0');
       expect(springBootDeps?.ecosystem).toBe('Maven');
@@ -271,9 +282,9 @@ describe('OSV Scanner', () => {
 
       const tarBuffer = await createTarWithPom(pomXml);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       expect(packages).toBeDefined();
       expect(packages.length).toBe(0);
     });
@@ -288,40 +299,45 @@ describe('OSV Scanner', () => {
   <artifactId>my-app</artifactId>
   <version>1.0.0</version>
   <properties>`;
-      
+
       const footer = `  </properties>
 </project>`;
-      
+
       // Create a large XML by adding many property elements
       // Each property is ~100 bytes, so we need ~110,000 to exceed 10MB
-      const properties = Array.from({ length: 110000 }, (_, i) => 
-        `    <property${i}>some-very-long-value-that-makes-this-xml-excessively-large-${i}</property${i}>`
+      const properties = Array.from(
+        { length: 110000 },
+        (_, i) =>
+          `    <property${i}>some-very-long-value-that-makes-this-xml-excessively-large-${i}</property${i}>`,
       ).join('\n');
-      
+
       const largePomXml = header + '\n' + properties + '\n' + footer;
 
       const tarBuffer = await createTarWithPom(largePomXml);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       // Should return empty array instead of throwing (graceful degradation)
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       expect(packages).toBeDefined();
       expect(packages.length).toBe(0);
-      
+
       // Should have logged a warning about the oversized file
       expect(mockLogger.warn).toHaveBeenCalled();
     }, 30000); // Increase timeout for this large file test
 
     it('should handle reasonably large but valid pom.xml files', async () => {
       // Create a large but reasonable pom.xml (e.g., 500KB)
-      const dependencies = Array.from({ length: 500 }, (_, i) => `
+      const dependencies = Array.from(
+        { length: 500 },
+        (_, i) => `
     <dependency>
       <groupId>com.example.group${i % 10}</groupId>
       <artifactId>artifact-${i}</artifactId>
       <version>1.${i}.0</version>
-    </dependency>`).join('');
-      
+    </dependency>`,
+      ).join('');
+
       const pomXml = `<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
@@ -334,9 +350,9 @@ describe('OSV Scanner', () => {
 
       const tarBuffer = await createTarWithPom(pomXml);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       // Should successfully parse the large but valid file
       expect(packages).toBeDefined();
       expect(packages.length).toBe(500);
@@ -369,10 +385,10 @@ describe('OSV Scanner', () => {
 
       const tarBuffer = await createTarWithPom(billionLaughs);
       const { parseMavenPackages } = await import('@/infra/security/osv-scanner/maven/pom-parser');
-      
+
       // Should handle gracefully (xml2js doesn't expand entities by default)
       const packages = await parseMavenPackages(tarBuffer, '/pom.xml', mockLogger);
-      
+
       expect(packages).toBeDefined();
       // Empty array is acceptable - the main thing is not crashing or consuming excessive memory
     });

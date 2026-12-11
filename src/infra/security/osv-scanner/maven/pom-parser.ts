@@ -36,63 +36,40 @@ export async function parseMavenPackages(
 }
 
 async function extractFileFromTar(buffer: Buffer, targetPath: string): Promise<string | null> {
-  const { Readable } = await import('stream');
-  const { pipeline } = await import('stream/promises');
   let content: string | null = null;
-  let sizeError: Error | null = null;
   const fileName = targetPath.split('/').pop() || targetPath;
+  await tar.list({
+    input: buffer,
+    onEntry: async (entry) => {
+      if (entry.path.includes('..')) return;
+      const entryFileName = entry.path.split('/').pop() || entry.path;
+      if (entryFileName !== fileName) return;
+      if (entry.size > MAX_XML_SIZE_BYTES) {
+        throw new Error(`pom.xml file too large (${entry.size} bytes, max ${MAX_XML_SIZE_BYTES})`);
+      }
 
-  const stream = Readable.from(buffer);
-
-  try {
-    await pipeline(
-      stream,
-      tar.list({
-        onentry: (entry) => {
-          if (entry.path.includes('..')) {
-            entry.resume();
-            return;
+      const chunks: Buffer[] = [];
+      let totalSize = 0;
+      const reader = entry.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          totalSize += value.byteLength;
+          if (totalSize > MAX_XML_SIZE_BYTES) {
+            await reader.cancel();
+            throw new Error(
+              `pom.xml content exceeded size limit (${totalSize} bytes, max ${MAX_XML_SIZE_BYTES})`,
+            );
           }
-
-          const entryFileName = entry.path.split('/').pop() || entry.path;
-          if (entryFileName === fileName) {
-            if (entry.size > MAX_XML_SIZE_BYTES) {
-              sizeError = new Error(
-                `pom.xml file too large (${entry.size} bytes, max ${MAX_XML_SIZE_BYTES})`,
-              );
-              entry.resume();
-              return;
-            }
-
-            const chunks: Buffer[] = [];
-            let totalSize = 0;
-
-            entry.on('data', (chunk: Buffer) => {
-              totalSize += chunk.length;
-              if (totalSize > MAX_XML_SIZE_BYTES) {
-                sizeError = new Error(
-                  `pom.xml content exceeded size limit (${totalSize} bytes, max ${MAX_XML_SIZE_BYTES})`,
-                );
-                entry.resume();
-                return;
-              }
-              chunks.push(chunk);
-            });
-
-            entry.on('end', () => {
-              if (!sizeError) content = Buffer.concat(chunks).toString('utf-8');
-            });
-          } else {
-            entry.resume();
-          }
-        },
-      }) as unknown as NodeJS.WritableStream,
-    );
-  } catch {
-    if (sizeError) throw sizeError;
-  }
-
-  if (sizeError) throw sizeError;
+          chunks.push(Buffer.from(value));
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      content = Buffer.concat(chunks).toString('utf-8');
+    },
+  });
 
   return content;
 }
