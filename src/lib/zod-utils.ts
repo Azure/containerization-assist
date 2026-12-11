@@ -2,27 +2,34 @@
  * Zod utility functions
  */
 
-import type { z, ZodRawShape } from 'zod';
+import { z, type ZodRawShape } from 'zod';
 
 /**
  * Extract the shape from a Zod schema for MCP protocol compatibility
  * Handles different Zod schema types safely
  */
 export function extractSchemaShape(schema: z.ZodTypeAny): ZodRawShape {
-  // ZodObject has .shape property
-  if ('shape' in schema) {
-    return (schema as any).shape;
+  // Zod 4 keeps refinements on the object itself.
+  if (schema instanceof z.ZodObject) {
+    return schema.shape;
   }
 
-  // ZodEffects (from .refine(), .transform(), etc.) wraps the underlying schema
-  // Recursively extract the shape from the wrapped schema
-  if (schema._def && 'schema' in schema._def) {
-    return extractSchemaShape(schema._def.schema);
+  if (schema instanceof z.ZodPipe) {
+    // Preprocessing starts with a bare transform and validates against the
+    // output schema. Ordinary transforms must retain their input object shape.
+    const inner = schema.in instanceof z.ZodTransform ? schema.out : schema.in;
+    return inner instanceof z.ZodType ? extractSchemaShape(inner) : {};
   }
 
-  // Other schemas may have ._def.shape() method
-  if (schema._def && typeof schema._def.shape === 'function') {
-    return schema._def.shape();
+  if (
+    schema instanceof z.ZodOptional ||
+    schema instanceof z.ZodNullable ||
+    schema instanceof z.ZodDefault ||
+    schema instanceof z.ZodCatch ||
+    schema instanceof z.ZodReadonly
+  ) {
+    const inner = schema.unwrap();
+    return inner instanceof z.ZodType ? extractSchemaShape(inner) : {};
   }
 
   // For ZodAny or other types without shape, return empty object
