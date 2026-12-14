@@ -35,6 +35,35 @@ jest.mock('node:fs', () => ({
 // Import the mocked fs after setting up the mock
 import { promises as fs } from 'node:fs';
 import analyzeTool from '@/tools/analyze-repo/tool';
+import {
+  parsePackageJson,
+  parsePomXml,
+  parseGradle,
+  parsePythonConfig,
+  parseCargoToml,
+  parseCsProj,
+  parseGoMod,
+} from '@/tools/analyze-repo/parsers';
+
+describe('repository parser error causes', () => {
+  it.each([
+    ['package.json', parsePackageJson],
+    ['pom.xml', parsePomXml],
+    ['build.gradle', parseGradle],
+    ['requirements.txt', parsePythonConfig],
+    ['Cargo.toml', parseCargoToml],
+    ['app.csproj', parseCsProj],
+    ['go.mod', parseGoMod],
+  ] as const)('preserves the original error when reading %s fails', async (fileName, parse) => {
+    const cause = new Error('Permission denied');
+    jest.mocked(fs.readFile).mockRejectedValueOnce(cause);
+
+    await expect(parse(fileName)).rejects.toMatchObject({
+      message: expect.stringContaining('Failed to parse'),
+      cause,
+    });
+  });
+});
 
 describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
   let mockContext: ToolContext;
@@ -57,7 +86,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
       // Mock filesystem operations for both node:fs and node:fs/promises
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
@@ -68,19 +97,23 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
           ]);
         }
         if (dirPath.includes('/test/repo/src')) {
-          return Promise.resolve([{ name: 'index.js', isDirectory: () => false, isFile: () => true }]);
+          return Promise.resolve([
+            { name: 'index.js', isDirectory: () => false, isFile: () => true },
+          ]);
         }
         return Promise.resolve([]);
       });
       const readFileMock = jest.fn().mockImplementation((filePath: string) => {
         if (filePath.includes('package.json')) {
-          return Promise.resolve(JSON.stringify({
-            name: 'test-app',
-            version: '1.0.0',
-            dependencies: { express: '^4.18.0' },
-            scripts: { start: 'node index.js' },
-            engines: { node: '18.x' },
-          }));
+          return Promise.resolve(
+            JSON.stringify({
+              name: 'test-app',
+              version: '1.0.0',
+              dependencies: { express: '^4.18.0' },
+              scripts: { start: 'node index.js' },
+              engines: { node: '18.x' },
+            }),
+          );
         }
         return Promise.reject(new Error('File not found'));
       });
@@ -111,7 +144,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should parse Java Maven project with pom.xml', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
@@ -168,7 +201,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should detect monorepo with multiple config files', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
@@ -193,16 +226,20 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
       });
       const readFileMock = jest.fn().mockImplementation((filePath: string) => {
         if (filePath.includes('api/package.json')) {
-          return Promise.resolve(JSON.stringify({
-            name: 'api',
-            dependencies: { express: '^4.0.0' },
-          }));
+          return Promise.resolve(
+            JSON.stringify({
+              name: 'api',
+              dependencies: { express: '^4.0.0' },
+            }),
+          );
         }
         if (filePath.includes('worker/package.json')) {
-          return Promise.resolve(JSON.stringify({
-            name: 'worker',
-            dependencies: { amqplib: '^0.10.0' },
-          }));
+          return Promise.resolve(
+            JSON.stringify({
+              name: 'worker',
+              dependencies: { amqplib: '^0.10.0' },
+            }),
+          );
         }
         return Promise.reject(new Error('File not found'));
       });
@@ -230,18 +267,20 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should use pre-provided modules without AI analysis', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       (fs.stat as jest.Mock).mockImplementation(statMock);
 
       const result = await analyzeTool.handler(
         {
           repositoryPath: '/test/repo',
-          modules: [{
-            name: 'my-service',
-            modulePath: '/test/repo',
-            language: 'java',
-          }],
+          modules: [
+            {
+              name: 'my-service',
+              modulePath: '/test/repo',
+              language: 'java',
+            },
+          ],
         },
         mockContext,
       );
@@ -264,7 +303,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
         guidance: {
           message: 'Path is not a directory: /test/file.txt',
           hint: 'The specified path exists but is a file, not a directory',
-        }
+        },
       });
 
       const result = await analyzeTool.handler(
@@ -283,7 +322,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should fail if no modules detected in repository', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         return Promise.resolve([
@@ -316,7 +355,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
         guidance: {
           message: 'Path does not exist: /nonexistent/repo',
           hint: 'The specified path could not be found on the filesystem',
-        }
+        },
       });
 
       const result = await analyzeTool.handler(
@@ -335,7 +374,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should handle permission errors when reading repository', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockRejectedValue(new Error('EACCES: permission denied'));
       (fs.stat as jest.Mock).mockImplementation(statMock);
@@ -360,7 +399,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should handle malformed package.json files', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
@@ -400,7 +439,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should handle unreadable config files', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
@@ -447,18 +486,20 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should handle invalid pre-provided modules', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       (fs.stat as jest.Mock).mockImplementation(statMock);
 
       const result = await analyzeTool.handler(
         {
           repositoryPath: '/test/repo',
-          modules: [{
-            name: '', // Invalid: empty name
-            modulePath: '/test/repo',
-            language: 'java',
-          }],
+          modules: [
+            {
+              name: '', // Invalid: empty name
+              modulePath: '/test/repo',
+              language: 'java',
+            },
+          ],
         },
         mockContext,
       );
@@ -470,7 +511,7 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
     it('should handle corrupted XML in pom.xml', async () => {
       const statMock = jest.fn().mockResolvedValue({
         isDirectory: () => true,
-        isFile: () => false
+        isFile: () => false,
       });
       const readdirMock = jest.fn().mockImplementation((dirPath: string) => {
         if (dirPath === '/test/repo') {
