@@ -128,7 +128,8 @@ export function convertZodToJsonSchema(
         object.$ref = `${depth}${object.$ref.slice(1)}`;
       }
       for (const [key, child] of Object.entries(object)) {
-        // These keywords contain instance data, not nested schemas.
+        // Only schema-valued keywords are traversed. Annotations, including
+        // custom metadata, may contain literal objects with a $ref property.
         if (
           [
             'properties',
@@ -143,7 +144,25 @@ export function convertZodToJsonSchema(
           for (const schema of Object.values(child as Record<string, unknown>)) {
             relativize(schema, depth + 2);
           }
-        } else if (!['$ref', 'default', 'const', 'enum', 'examples', 'example'].includes(key)) {
+        } else if (
+          [
+            'allOf',
+            'anyOf',
+            'oneOf',
+            'not',
+            'if',
+            'then',
+            'else',
+            'items',
+            'additionalItems',
+            'contains',
+            'additionalProperties',
+            'propertyNames',
+            'unevaluatedItems',
+            'unevaluatedProperties',
+            'contentSchema',
+          ].includes(key)
+        ) {
           relativize(child, depth + 1);
         }
       }

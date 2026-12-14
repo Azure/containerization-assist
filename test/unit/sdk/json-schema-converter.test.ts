@@ -147,7 +147,10 @@ describe('native Zod 4 JSON Schema conversion', () => {
         default: child,
         examples: child,
         $ref: child,
-        metadata: z.record(z.string(), z.string()).default({ $ref: '#/user-data' }),
+        metadata: z
+          .record(z.string(), z.string())
+          .default({ $ref: '#/user-data' })
+          .meta({ 'x-widget': { $ref: '#/annotation' } }),
       }),
       { $refStrategy: 'relative' },
     );
@@ -167,5 +170,6 @@ describe('native Zod 4 JSON Schema conversion', () => {
       );
     expect(target).toMatchObject({ type: 'object', required: ['value'] });
     expect(properties.metadata.default).toEqual({ $ref: '#/user-data' });
+    expect(properties.metadata['x-widget']).toEqual({ $ref: '#/annotation' });
   });
 });
