@@ -129,7 +129,21 @@ export function convertZodToJsonSchema(
       }
       for (const [key, child] of Object.entries(object)) {
         // These keywords contain instance data, not nested schemas.
-        if (!['$ref', 'default', 'const', 'enum', 'examples', 'example'].includes(key)) {
+        if (
+          [
+            'properties',
+            'patternProperties',
+            'definitions',
+            '$defs',
+            'dependentSchemas',
+            'dependencies',
+          ].includes(key)
+        ) {
+          // Map keys are user names, even when a name is also a schema keyword.
+          for (const schema of Object.values(child as Record<string, unknown>)) {
+            relativize(schema, depth + 2);
+          }
+        } else if (!['$ref', 'default', 'const', 'enum', 'examples', 'example'].includes(key)) {
           relativize(child, depth + 1);
         }
       }

@@ -144,6 +144,9 @@ describe('native Zod 4 JSON Schema conversion', () => {
       z.object({
         first: child,
         second: child,
+        default: child,
+        examples: child,
+        $ref: child,
         metadata: z.record(z.string(), z.string()).default({ $ref: '#/user-data' }),
       }),
       { $refStrategy: 'relative' },
@@ -151,6 +154,9 @@ describe('native Zod 4 JSON Schema conversion', () => {
     const properties = json.properties as Record<string, Record<string, unknown>>;
     const ref = properties.second.$ref as string;
     expect(ref.startsWith('2/')).toBe(true);
+    for (const name of ['default', 'examples', '$ref']) {
+      expect(properties[name].$ref).toBe(ref);
+    }
     const target = ref
       .split('/')
       .slice(1)
