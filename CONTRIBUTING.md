@@ -15,6 +15,16 @@ or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any addi
 
 ## Development Setup
 
+Use Node.js **22.22.1+ on the 22.x line, or 24+**, and npm 11+ for repository
+development. `.nvmrc` selects the minimum supported development version; `nvm use`
+activates it. npm's `devEngines` check rejects unsupported contributor runtimes.
+This development requirement comes from ESLint and lint-staged; the published
+package's runtime requirement remains Node.js 22+.
+
+Run `npm ci`, `npm run build`, and `npm run test:unit` before submitting changes.
+CI exercises the minimum development Node version. Pre-commit checks hide unstaged
+changes while running formatters so partially staged work remains separate.
+
 ### Policy Development (Source Installation)
 
 When working from a cloned copy of the repo, you can test policy changes directly:

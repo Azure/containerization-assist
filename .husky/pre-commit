@@ -15,7 +15,7 @@ main() {
 
     # Run lint-staged (handles linting and formatting for staged files only)
     echo "🔍 Running lint-staged checks..."
-    if ! npx lint-staged; then
+    if ! npx lint-staged --hide-unstaged; then
         echo "❌ Lint-staged checks failed"
         exit $EXIT_LINT_STAGED_FAILED
     fi
