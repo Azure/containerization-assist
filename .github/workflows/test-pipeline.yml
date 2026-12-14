@@ -91,6 +91,13 @@ jobs:
         if: runner.os == 'Linux'
         run: node scripts/validate-examples.js
 
+      - name: Test functional Python fixture
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/flask-fixture-venv"
+          "$RUNNER_TEMP/flask-fixture-venv/bin/python" -m pip install -r test/__support__/fixtures/python-flask/requirements.txt
+          "$RUNNER_TEMP/flask-fixture-venv/bin/python" -m unittest discover -s test/__support__/fixtures/python-flask -p 'test_*.py' -v
+
       - name: Check formatting
         run: npm run format:check
 
