@@ -38,8 +38,8 @@ import {
 
 describe('VS Code Extension Integration Exports', () => {
   describe('JSON Schema exports', () => {
-    it('exports all 11 tool schemas', () => {
-      expect(Object.keys(jsonSchemas)).toHaveLength(11);
+    it('exports all 12 tool schemas', () => {
+      expect(Object.keys(jsonSchemas)).toHaveLength(12);
     });
 
     it('exports schemas for all expected tools', () => {
@@ -52,6 +52,7 @@ describe('VS Code Extension Integration Exports', () => {
         'tagImage',
         'pushImage',
         'generateK8sManifests',
+        'validateDeploymentArtifacts',
         'prepareCluster',
         'verifyDeploy',
         'ops',
@@ -83,8 +84,8 @@ describe('VS Code Extension Integration Exports', () => {
   });
 
   describe('Tool metadata exports', () => {
-    it('exports all 11 tool metadata', () => {
-      expect(Object.keys(toolMetadata)).toHaveLength(11);
+    it('exports all 12 tool metadata', () => {
+      expect(Object.keys(toolMetadata)).toHaveLength(12);
     });
 
     it('exports metadata for all expected tools', () => {
@@ -97,6 +98,7 @@ describe('VS Code Extension Integration Exports', () => {
         'tagImage',
         'pushImage',
         'generateK8sManifests',
+        'validateDeploymentArtifacts',
         'prepareCluster',
         'verifyDeploy',
         'ops',
@@ -183,8 +185,8 @@ describe('VS Code Extension Integration Exports', () => {
   });
 
   describe('Result formatter exports', () => {
-    it('exports all 11 formatters', () => {
-      expect(Object.keys(resultFormatters)).toHaveLength(11);
+    it('exports all 12 formatters', () => {
+      expect(Object.keys(resultFormatters)).toHaveLength(12);
     });
 
     it('exports formatters for all expected tools', () => {
@@ -197,6 +199,7 @@ describe('VS Code Extension Integration Exports', () => {
         'tagImage',
         'pushImage',
         'generateK8sManifests',
+        'validateDeploymentArtifacts',
         'prepareCluster',
         'verifyDeploy',
         'ops',
@@ -419,8 +422,8 @@ describe('VS Code Extension Integration Exports', () => {
       expect(typeof executeTool).toBe('function');
     });
 
-    it('exports tools object with all 11 tools', () => {
-      expect(Object.keys(tools)).toHaveLength(11);
+    it('exports tools object with all 12 tools', () => {
+      expect(Object.keys(tools)).toHaveLength(12);
     });
 
     it('tools object has expected tool names', () => {
@@ -433,6 +436,7 @@ describe('VS Code Extension Integration Exports', () => {
         'tagImage',
         'pushImage',
         'generateK8sManifests',
+        'validateDeploymentArtifacts',
         'prepareCluster',
         'verifyDeploy',
         'ops',

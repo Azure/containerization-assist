@@ -13,8 +13,7 @@ export const generateK8sManifestsToolDefinition = {
   },
   chainHints: {
     success:
-      'Manifest plan generated successfully and passed policy validation. Next: Call prepare-cluster to create a kind cluster to deploy to.',
-    failure:
-      'Manifest generation failed or plan violates policies. Review manifest requirements and policy violations.',
+      'Write the planned files, then validate the rendered Kubernetes YAML with validate-deployment-artifacts before deployment.',
+    failure: 'Manifest planning failed. Review manifest requirements.',
   },
 } satisfies IToolDefinition;

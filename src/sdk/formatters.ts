@@ -22,6 +22,7 @@
  * ```
  */
 
+import type { ArtifactReport } from '@/tools/validate-deployment-artifacts/tool';
 import type {
   RepositoryAnalysis,
   DockerfilePlan,
@@ -844,6 +845,9 @@ export const formatOpsResult = createFormatter(formatOpsResultProse);
  */
 type FormatterFunction<T> = (result: T, options?: FormatterOptions) => string;
 
+export const formatValidateDeploymentArtifactsResult = (report: ArtifactReport): string =>
+  JSON.stringify(report, null, 2);
+
 /**
  * Registry of all available formatters with their expected result types.
  *
@@ -851,6 +855,7 @@ type FormatterFunction<T> = (result: T, options?: FormatterOptions) => string;
  * TypeScript will error if a formatter is missing or has the wrong signature.
  */
 interface FormatterRegistry {
+  validateDeploymentArtifacts: FormatterFunction<ArtifactReport>;
   analyzeRepo: FormatterFunction<RepositoryAnalysis>;
   generateDockerfile: FormatterFunction<DockerfilePlan>;
   fixDockerfile: FormatterFunction<DockerfileFixPlan>;
@@ -885,6 +890,7 @@ interface FormatterRegistry {
  * ```
  */
 export const resultFormatters = {
+  validateDeploymentArtifacts: formatValidateDeploymentArtifactsResult,
   analyzeRepo: formatAnalyzeRepoResult,
   generateDockerfile: formatGenerateDockerfileResult,
   fixDockerfile: formatFixDockerfileResult,

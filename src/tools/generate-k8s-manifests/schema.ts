@@ -226,5 +226,6 @@ export interface ManifestPlan {
   knowledgeMatches: ManifestRequirement[];
   confidence: number;
   summary: string;
+  /** @deprecated Older plan results only. Use validate-deployment-artifacts on rendered files. */
   policyValidation?: PolicyValidationResult;
 }

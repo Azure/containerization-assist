@@ -50,7 +50,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       `- ${rgClause}`,
       `- ${clusterClause}`,
       '- Target environment: **production** (remote AKS cluster with ACR)',
-      '- Target platform: **linux/amd64** (standard AKS node architecture).',
+      '- Select the build platform using workload OS requirements and the target node platforms. If the workload requires Windows, Automatic cannot host it.',
     ],
     [
       // Pre-flight: Azure resource selection & validation
@@ -67,7 +67,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       {
         heading: 'Build the image',
         body: [
-          `1. Call **${TOOL_NAME.BUILD_IMAGE_CONTEXT}** with the repository path, image name, and platform \`linux/amd64\`.`,
+          `1. Call **${TOOL_NAME.BUILD_IMAGE_CONTEXT}** with the repository path, image name, and selected build platform.`,
           '2. Execute the returned build command to produce the Docker image.',
           `3. Retry up to **2 times** on failure; call **${TOOL_NAME.FIX_DOCKERFILE}** if the build fails due to Dockerfile issues.`,
         ].join('\n'),
@@ -79,7 +79,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
           `1. Call **${TOOL_NAME.PREPARE_CLUSTER}** with:`,
           '   - `clusterType: "generic"` (assumes existing AKS cluster)',
           '   - `namespace`: the namespace from context above',
-          '   - `targetPlatform: "linux/amd64"`',
+          '   - `targetPlatform`: the selected build platform',
           '2. Retry up to **2 times** on failure.',
           '3. If kubeconfig is missing, run `az aks get-credentials --resource-group <rg> --name <cluster>` first.',
         ].join('\n'),
@@ -106,16 +106,16 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
           `1. Call **${TOOL_NAME.GENERATE_K8S_MANIFESTS}** with the repository path, namespace, and analysis context. Set the image reference in the manifests to use the ACR registry prefix \`${registry}/\`. Pass the \`detectedDatabases\` array from analyze-repo results directly as the \`detectedDatabases\` parameter so the tool can generate a ServiceAccount with workload identity annotations. Pass the \`detectedEnvVars\` array so the tool can generate ConfigMap for config vars and reference Secrets for secret vars.`,
           "2. Follow the tool's guidance to create manifest files on disk.",
           '3. Retry up to **2 times** if generation fails.',
-          '',
-          '**AKS Automatic hardening** — if `isAutomatic` was detected in the pre-flight cluster validation step, ensure generated manifests include:',
-          '- Pod-level: `securityContext.runAsNonRoot: true` and `securityContext.seccompProfile.type: RuntimeDefault`',
-          '- Container-level: `securityContext.allowPrivilegeEscalation: false` and `capabilities.drop: ["ALL"]`',
-          '- Resource requests and limits on every container (e.g., `cpu: 500m / 1000m`, `memory: 512Mi / 1Gi`)',
         ].join('\n'),
       },
 
       // Pre-deploy RBAC check (only when Azure RBAC detected)
       aksRbacPreDeployCheck(),
+
+      {
+        heading: 'Validate the rendered deployment artifacts',
+        body: `For existing or newly written files, render Helm/Kustomize first. Call **${TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS}** with the final YAML, target namespace, observed SKU (or unknown), and known effective assignment facts. Do not infer assignments from SKU. Resolve failures and organizational blocks, review expected mutations and unknowns, then re-render and recheck any edits before applying the same artifacts. Static findings do not establish live admission or readiness.`,
+      },
 
       deployStep('AKS'),
       verifyStep([
@@ -125,7 +125,6 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
     ],
     [
       ...sharedRules,
-      '- Use **linux/amd64** as the target platform for all builds (standard AKS architecture).',
       '- For ACR authentication issues, guide the user through `az acr login` before retrying.',
       '- If the RBAC pre-deploy check (`Verify effective access`) halts the workflow, follow its embedded instructions: emit the missing-roles diagnostic, wait for the user to grant the roles, and poll until access propagates. Do **NOT** proceed to deploy or verify until probes pass.',
       "- Do **NOT** suggest `az aks command invoke` as an RBAC bypass when `isAzureRbac` is true — it authenticates as the caller's identity and hits the same `Forbidden` responses.",
