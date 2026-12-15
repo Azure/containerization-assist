@@ -15,6 +15,59 @@ export interface DeploymentResult {
   ready: boolean;
   readyReplicas: number;
   totalReplicas: number;
+  generation?: number;
+  observedGeneration?: number;
+  revision?: string;
+  updatedReplicas: number;
+  availableReplicas: number;
+  currentReplicas: number;
+  httpPorts: number[];
+  conditions: Array<{ type: string; status: string; message: string }>;
+}
+
+export function deploymentStatus(deployment: k8s.V1Deployment): DeploymentResult {
+  const { metadata, status, spec } = deployment;
+  const generation = metadata?.generation;
+  const observedGeneration = status?.observedGeneration;
+  const revision = metadata?.annotations?.['deployment.kubernetes.io/revision'];
+  const desired = spec?.replicas ?? 1; // Kubernetes defaults an omitted spec.replicas to one.
+  const readyReplicas = status?.readyReplicas ?? 0;
+  const updatedReplicas = status?.updatedReplicas ?? 0;
+  const availableReplicas = status?.availableReplicas ?? 0;
+  const currentReplicas = status?.replicas ?? 0;
+  const pod = spec?.template.spec;
+
+  return {
+    ready:
+      !metadata?.deletionTimestamp &&
+      desired > 0 &&
+      generation !== undefined &&
+      observedGeneration === generation &&
+      readyReplicas === desired &&
+      updatedReplicas === desired &&
+      availableReplicas === desired &&
+      currentReplicas === desired,
+    readyReplicas,
+    updatedReplicas,
+    availableReplicas,
+    currentReplicas,
+    totalReplicas: desired,
+    ...(generation !== undefined && { generation }),
+    ...(observedGeneration !== undefined && { observedGeneration }),
+    ...(revision && { revision }),
+    conditions: (status?.conditions ?? []).map(({ type, status, message }) => ({
+      type,
+      status,
+      message: message ?? '',
+    })),
+    httpPorts: pod?.hostNetwork
+      ? []
+      : (pod?.containers ?? []).flatMap((container) =>
+          (container.ports ?? [])
+            .filter((port) => (port.protocol ?? 'TCP') === 'TCP')
+            .map((port) => port.containerPort),
+        ),
+  };
 }
 
 export interface K8sManifest {
@@ -31,6 +84,7 @@ export interface K8sManifest {
 }
 
 export interface KubernetesClient {
+  contextName: string;
   applyManifest: (manifest: K8sManifest, namespace?: string) => Promise<Result<void>>;
   getDeploymentStatus: (namespace: string, name: string) => Promise<Result<DeploymentResult>>;
   waitForDeploymentReady: (
@@ -134,13 +188,7 @@ export const createKubernetesClient = (
     try {
       const deployment = await k8sApi.readNamespacedDeployment({ name, namespace });
 
-      const status = {
-        ready: (deployment.status?.readyReplicas || 0) === (deployment.spec?.replicas || 0),
-        readyReplicas: deployment.status?.readyReplicas || 0,
-        totalReplicas: deployment.spec?.replicas || 0,
-      };
-
-      return Success(status);
+      return Success(deploymentStatus(deployment));
     } catch (error) {
       const guidance = extractK8sErrorGuidance(error, 'get deployment status');
       const errorMessage = `Failed to get deployment status: ${guidance.message}`;
@@ -211,6 +259,8 @@ export const createKubernetesClient = (
     async getDeploymentStatus(namespace: string, name: string): Promise<Result<DeploymentResult>> {
       return fetchDeploymentStatus(namespace, name);
     },
+
+    contextName: kc.getCurrentContext(),
 
     /**
      * Check cluster connectivity with timeout

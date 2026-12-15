@@ -1,8 +1,7 @@
 /**
  * Verify Deployment Tool - Standardized Implementation
  *
- * Verifies Kubernetes deployment health and retrieves endpoints using
- * standardized helpers for consistency and improved error handling
+ * Verifies the current deployment rollout and optionally checks a known pod HTTP endpoint.
  *
  * This is a deterministic operational tool with no AI calls.
  *
@@ -11,7 +10,8 @@
  * const result = await verifyDeployment({
  *   deploymentName: 'my-app',
  *   namespace: 'production',
- *   checks: ['pods', 'services', 'health']
+ *   checks: ['health'],
+ *   httpEndpoint: { port: 8080, path: '/version' }
  * }, context);
  *
  * if (result.success) {
@@ -26,19 +26,19 @@
 import { setupToolContext } from '@/lib/tool-context-helpers';
 import { extractErrorMessage } from '@/lib/errors';
 import type { ToolContext } from '@/core/context';
-import { createKubernetesClient, type KubernetesClient } from '@/infra/kubernetes/client';
+import { createKubernetesClient, type DeploymentResult } from '@/infra/kubernetes/client';
 import { verifyDeployToolDefinition } from './types';
 
 import { DEFAULT_TIMEOUTS } from '@/config/constants';
 import { Success, Failure, type Result } from '@/types';
 import { type VerifyDeployParams } from './schema';
-import { buildStatusSummary } from '@/lib/summary-helpers';
+import { checkPodHttp, type HttpCheck } from './http-check';
 
 export interface VerifyDeploymentResult extends Record<string, unknown> {
   /**
    * Natural language summary for user display.
    * 1-3 sentences describing the deployment verification outcome.
-   * @example "✅ Deployment myapp is healthy. 3/3 pods ready. All health checks passing."
+   * @example "Deployment myapp rollout ready. 3/3 replicas ready. HTTP not tested."
    */
   summary?: string;
   success: boolean;
@@ -62,7 +62,14 @@ export interface VerifyDeploymentResult extends Record<string, unknown> {
     age: string;
     port?: number;
   }>;
+  httpCheck?: HttpCheck;
   status: {
+    generation?: number;
+    observedGeneration?: number;
+    revision?: string;
+    updatedReplicas?: number;
+    availableReplicas?: number;
+    currentReplicas?: number;
     readyReplicas: number;
     totalReplicas: number;
     conditions: Array<{
@@ -86,82 +93,32 @@ export interface VerifyDeploymentResult extends Record<string, unknown> {
   };
 }
 
-/**
- * Check deployment health using shared client method
- */
-async function checkDeploymentHealth(
-  k8sClient: KubernetesClient,
+async function verifyHttp(
+  params: VerifyDeployParams,
   namespace: string,
-  deploymentName: string,
-  timeout: number,
-): Promise<{
-  ready: boolean;
-  readyReplicas: number;
-  totalReplicas: number;
-  status: 'healthy' | 'unhealthy' | 'unknown';
-  message: string;
-}> {
-  // Use shared waitForDeploymentReady from client
-  const waitResult = await k8sClient.waitForDeploymentReady(namespace, deploymentName, timeout);
-
-  if (waitResult.ok && waitResult.value?.ready) {
+  contextName: string,
+  rollout: DeploymentResult,
+): Promise<HttpCheck> {
+  if (params.checks && !params.checks.includes('health')) {
+    return { status: 'not-tested', message: 'HTTP not tested: health check not requested.' };
+  }
+  if (!params.httpEndpoint) {
     return {
-      ready: true,
-      readyReplicas: waitResult.value.readyReplicas ?? 0,
-      totalReplicas: waitResult.value.totalReplicas ?? 0,
-      status: 'healthy',
-      message: 'Deployment is healthy and ready',
+      status: 'not-tested',
+      message: 'HTTP not tested: no application path and port supplied.',
     };
   }
-
-  // If not ready, get current status
-  const statusResult = await k8sClient.getDeploymentStatus(namespace, deploymentName);
-
-  return {
-    ready: false,
-    readyReplicas: statusResult.ok ? (statusResult.value.readyReplicas ?? 0) : 0,
-    totalReplicas: statusResult.ok ? (statusResult.value.totalReplicas ?? 1) : 1,
-    status: 'unhealthy',
-    message: !waitResult.ok ? waitResult.error : 'Deployment not ready',
-  };
-}
-
-/**
- * Check endpoint health
- */
-async function checkEndpointHealth(url: string): Promise<boolean> {
-  try {
-    // Make HTTP health check request
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), DEFAULT_TIMEOUTS.healthCheck || 5000);
-
-    try {
-      const response = await fetch(url, {
-        method: 'GET',
-        signal: controller.signal,
-        headers: {
-          'User-Agent': 'containerization-assist-health-check',
-        },
-      });
-
-      clearTimeout(timeoutId);
-
-      // Consider 2xx and 3xx responses as healthy
-      return response.ok || (response.status >= 300 && response.status < 400);
-    } catch (fetchError: unknown) {
-      clearTimeout(timeoutId);
-
-      // If it's an abort error, the request timed out
-      if (fetchError instanceof Error && fetchError.name === 'AbortError') {
-        return false;
-      }
-
-      // For other errors (network issues, etc.), consider unhealthy
-      return false;
-    }
-  } catch {
-    return false;
+  if (!rollout.ready) {
+    return { status: 'not-tested', message: 'HTTP not tested: rollout is not ready.' };
   }
+  if (!rollout.httpPorts.includes(params.httpEndpoint.port)) {
+    return {
+      status: 'not-tested',
+      message:
+        'HTTP not tested: requires a declared TCP container port on a pod without host networking.',
+    };
+  }
+  return checkPodHttp(contextName, namespace, params.deploymentName, params.httpEndpoint);
 }
 
 /**
@@ -204,49 +161,21 @@ async function handleVerifyDeployment(
     const namespace = configNamespace ?? 'default';
     const deploymentName = configDeploymentName;
     const serviceName = deploymentName;
-    const endpoints: Array<{ type: string; url: string; port: number; healthy?: boolean }> = [];
 
     logger.info({ namespace, deploymentName }, 'Checking deployment health');
 
-    // Check deployment health
-    const health = await checkDeploymentHealth(k8sClient, namespace, deploymentName, timeout);
-
-    // Initialize health checks
-    const healthChecks: Array<{ name: string; status: 'pass' | 'fail'; message?: string }> = [];
-
-    // Check each endpoint if 'health' is in checks
-    if (checks.includes('health')) {
-      for (const endpoint of endpoints) {
-        if (endpoint.type === 'external') {
-          const isHealthy = await checkEndpointHealth(endpoint.url);
-          endpoint.healthy = isHealthy;
-          healthChecks.push({
-            name: `${endpoint.type}-endpoint`,
-            status: isHealthy ? 'pass' : 'fail',
-            message: `${endpoint.url}:${endpoint.port}`,
-          });
-        }
-      }
-    }
-
-    // Determine overall health status
-    const allHealthy = healthChecks.every((check) => check.status === 'pass');
-    const overallStatus =
-      health.ready && (healthChecks.length === 0 || allHealthy)
-        ? 'healthy'
-        : health.ready
-          ? 'unhealthy'
-          : 'unknown';
-
-    // Determine success status
-    const isSuccessful = overallStatus === 'healthy';
-
-    // Generate summary
-    const summary = buildStatusSummary(
-      isSuccessful,
-      `Deployment ${deploymentName} is healthy. ${health.readyReplicas}/${health.totalReplicas} pods ready. All health checks passing.`,
-      `Deployment ${deploymentName} has issues. ${health.readyReplicas}/${health.totalReplicas} pods ready. Check pod logs for details.`,
-    );
+    const wait = await k8sClient.waitForDeploymentReady(namespace, deploymentName, timeout);
+    const snapshot = wait.ok
+      ? wait
+      : await k8sClient.getDeploymentStatus(namespace, deploymentName);
+    if (!snapshot.ok) return Failure(snapshot.error, snapshot.guidance);
+    const rollout = snapshot.value;
+    const { ready, httpPorts: _httpPorts, ...status } = rollout;
+    const httpCheck = await verifyHttp(params, namespace, k8sClient.contextName, rollout);
+    const requiresHttp = checks.includes('health') && params.httpEndpoint !== undefined;
+    const isSuccessful = ready && (!requiresHttp || httpCheck.status === 'pass');
+    const healthStatus = { pass: 'healthy', fail: 'unhealthy', 'not-tested': 'unknown' } as const;
+    const summary = `Deployment ${deploymentName} rollout ${ready ? 'ready' : 'not ready'}. ${status.readyReplicas}/${status.totalReplicas} replicas ready. ${httpCheck.message}`;
 
     // Prepare the result
     const result: VerifyDeploymentResult = {
@@ -255,44 +184,29 @@ async function handleVerifyDeployment(
       namespace,
       deploymentName,
       serviceName,
-      endpoints: endpoints as Array<{
-        type: 'internal' | 'external';
-        url: string;
-        port: number;
-        healthy?: boolean;
-      }>,
-      ready: health.ready,
-      replicas: health.totalReplicas,
-      status: {
-        readyReplicas: health.readyReplicas,
-        totalReplicas: health.totalReplicas,
-        conditions: [
-          {
-            type: 'Available',
-            status: health.ready ? 'True' : 'False',
-            message: health.message,
-          },
-        ],
-      },
+      endpoints: [], // A temporary pod port-forward is not a published Service/Ingress endpoint.
+      ready,
+      replicas: status.totalReplicas,
+      status,
+      httpCheck,
       healthCheck: {
-        status: overallStatus,
-        message: health.message,
-        ...(healthChecks.length > 0 && { checks: healthChecks }),
+        status: healthStatus[httpCheck.status],
+        message: httpCheck.message,
+        ...(httpCheck.status !== 'not-tested' && {
+          checks: [{ name: 'pod-http', status: httpCheck.status, message: httpCheck.message }],
+        }),
       },
       workflowHints: {
         nextStep: isSuccessful ? 'ops' : 'fix-deployment-issues',
         message: isSuccessful
-          ? 'Deployment verified successfully. Use ops tool for operational tasks.'
+          ? `Rollout completed successfully. ${httpCheck.message}`
           : 'Deployment verification found issues. Review the status and fix deployment problems.',
       },
     };
 
-    logger.info(
-      { deploymentName, ready: health.ready, status: overallStatus },
-      'Verification complete',
-    );
+    logger.info({ deploymentName, ready, httpStatus: httpCheck.status }, 'Verification complete');
 
-    timer.end({ deploymentName, ready: health.ready });
+    timer.end({ deploymentName, ready });
 
     return Success(result);
   } catch (error) {
