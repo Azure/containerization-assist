@@ -40,6 +40,16 @@ jobs:
       - name: Create npm tarball
         run: npm pack
 
+      - name: Verify native Copilot discovery of packaged skills
+        run: |
+          export COPILOT_HOME="$RUNNER_TEMP/packed-skills"
+          mkdir -p "$COPILOT_HOME"
+          tar -xzf containerization-assist-mcp-*.tgz -C "$COPILOT_HOME" --strip-components=1 package/skills
+          cd "$COPILOT_HOME"
+          npx --yes --package=@github/copilot@1.0.123 copilot skill list --json > discovered.json
+          jq -e 'map(select(.source == "personal-copilot" and .enabled) | .name) | sort ==
+            ["analyze-repo", "deploy-to-aks", "fix-dockerfile", "generate-dockerfile", "generate-k8s-manifests"]' discovered.json
+
       - name: Upload SDK tarball
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
