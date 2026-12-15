@@ -284,7 +284,7 @@ export class AISDKDriver {
       description:
         'Tag a locally-built image to a registry reference and push it, then verify the tag exists in the registry. ' +
         'Call this AFTER dockerBuild succeeds and BEFORE writing/applying Kubernetes manifests that reference the image. ' +
-        '`source` is the local image produced by dockerBuild; `target` is the full registry reference the manifests will use, e.g. `myregistry.azurecr.io/app:latest`. ' +
+        '`source` is the local image produced by dockerBuild; `target` is the full registry reference the manifests will use, e.g. `myregistry.azurecr.io/app:eval-123`. ' +
         'Returns success only once the image is confirmed present in the registry; on failure, read the error and retry.',
       inputSchema: z.object({
         source: z
@@ -292,7 +292,7 @@ export class AISDKDriver {
           .describe('Local image reference to push (e.g. the imageTag returned by dockerBuild).'),
         target: z
           .string()
-          .describe('Destination registry reference `<registry>/<repo>:<tag>` (e.g. `myregistry.azurecr.io/app:latest`).'),
+          .describe('Destination registry reference with an explicit run-specific tag.'),
       }),
       execute: async ({ source, target }) => {
         const src = String(source);

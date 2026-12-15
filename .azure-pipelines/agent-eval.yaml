@@ -118,7 +118,7 @@ extends:
                   scriptLocation: inlineScript
                   inlineScript: |
                     set -euo pipefail
-                    if ! kubectl version --client >/dev/null 2>&1; then
+                    if ! kubectl version --client >/dev/null 2>&1 || ! command -v kubelogin >/dev/null 2>&1; then
                       # Non-root agent cannot write to /usr/local/bin, so install
                       # kubectl/kubelogin into a user-writable dir and add to PATH.
                       mkdir -p "$HOME/.local/bin"

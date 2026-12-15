@@ -151,6 +151,7 @@ export interface GradientRunRecord {
 }
 
 export interface GradientResult {
+  selectedChecks?: string[];
   models: string[];
   levels: readonly LevelConfig[];
   timestamp: string;
@@ -359,7 +360,7 @@ export async function runGradient(opts: GradientOptions): Promise<GradientResult
   const t0 = Date.now();
 
   // Make the cluster disposable: reuse a healthy cluster or create the next-
-  // indexed one if none is, wire ACR pull, refresh kubeconfig, and ensure the
+  // indexed Automatic cluster if none is ready, refresh kubeconfig, and ensure the
   // namespace — so a sweep never blocks on a cluster that's mid-deletion.
   await ensureEvalCluster(baseCtx);
 
@@ -404,6 +405,7 @@ export async function runGradient(opts: GradientOptions): Promise<GradientResult
         models: opts.models,
         levels,
         timestamp: new Date().toISOString(),
+        selectedChecks: checkSpecs.map((check) => check.name),
         runs: collected,
       };
       try {
@@ -510,6 +512,7 @@ export async function runGradient(opts: GradientOptions): Promise<GradientResult
     models: opts.models,
     levels,
     timestamp: new Date().toISOString(),
+    selectedChecks: checkSpecs.map((check) => check.name),
     runs: collected,
   };
 }
@@ -539,7 +542,7 @@ const HEADLINE_CHECK_NAMES = [
 
 /** Headline check names present in this result, in canonical order. */
 function headlineChecks(result: GradientResult): string[] {
-  const present = new Set(allCheckNames(result));
+  const present = new Set(result.selectedChecks ?? allCheckNames(result));
   return HEADLINE_CHECK_NAMES.filter((n) => present.has(n));
 }
 
@@ -548,9 +551,9 @@ function uniqueFixtures(result: GradientResult): string[] {
   return Array.from(new Set(result.runs.map((r) => r.fixture)));
 }
 
-/** Sum a token field across non-errored runs. */
+/** Count reported tokens, including partial usage from runs that errored. */
 function sumTokens(runs: GradientRunRecord[], key: 'tokensIn' | 'tokensOut'): number {
-  return runs.reduce((s, r) => s + (r.error ? 0 : (r[key] ?? 0)), 0);
+  return runs.reduce((s, r) => s + (r[key] ?? 0), 0);
 }
 
 function checkPassed(r: GradientRunRecord, name: string): boolean | undefined {
@@ -649,7 +652,7 @@ const liftColour = (d: number): string => {
  *   - checkRatio:    individual checks passed / total checks evaluated.
  *                    The gradient signal. e.g. 5 reps × 2-of-3 checks
  *                    = 10/15 = 67%.
- *   - fullPassRatio: reps where every check passed / valid reps.
+ *   - fullPassRatio: reps where every check passed / attempted reps.
  *                    The strict "perfect run" rate. e.g. same data
  *                    above = 0/5 = 0%.
  *
@@ -661,7 +664,7 @@ interface CellAgg {
   fullPass: number;
   /** Sum of individual headline checks that passed across all valid reps. */
   checksPassed: number;
-  /** Sum of individual headline checks evaluated across all valid reps. */
+  /** Headline checks expected across all attempted reps. */
   checksTotal: number;
   /** Total reps recorded for this cell (valid + errored). */
   reps: number;
@@ -669,7 +672,7 @@ interface CellAgg {
   errored: number;
   /** checksPassed / checksTotal; null when no valid reps. */
   checkRatio: number | null;
-  /** fullPass / validReps; null when no valid reps. */
+  /** fullPass / reps; null when there are no headline checks or reps. */
   fullPassRatio: number | null;
 }
 
@@ -695,18 +698,15 @@ const aggregateCell = (
   if (matching.length === 0) return empty;
   let fullPass = 0;
   let errored = 0;
-  let valid = 0;
   let checksPassed = 0;
-  let checksTotal = 0;
+  const checksTotal = matching.length * headlineNames.length;
   for (const r of matching) {
     if (r.error) {
       errored++;
       continue;
     }
-    valid++;
-    let allOk = true;
+    let allOk = headlineNames.length > 0;
     for (const name of headlineNames) {
-      checksTotal++;
       if (checkPassed(r, name) === true) checksPassed++;
       else allOk = false;
     }
@@ -719,7 +719,7 @@ const aggregateCell = (
     reps: matching.length,
     errored,
     checkRatio: checksTotal === 0 ? null : checksPassed / checksTotal,
-    fullPassRatio: valid === 0 ? null : fullPass / valid,
+    fullPassRatio: checksTotal === 0 ? null : fullPass / matching.length,
   };
 };
 
@@ -761,7 +761,6 @@ export function formatGradientHtml(result: GradientResult): string {
     checksTotal: number;
     tokensIn: number;
     tokensOut: number;
-    validReps: number;
     erroredReps: number;
   }
   const rollupFor = (level: LevelConfig): Rollup => {
@@ -769,7 +768,6 @@ export function formatGradientHtml(result: GradientResult): string {
     let totalCells = 0;
     let checksPassed = 0;
     let checksTotal = 0;
-    let validReps = 0;
     let erroredReps = 0;
     for (const model of result.models) {
       for (const fix of fixtures) {
@@ -779,7 +777,6 @@ export function formatGradientHtml(result: GradientResult): string {
         if (cell.fullPassRatio === 1) perfectCells++;
         checksPassed += cell.checksPassed;
         checksTotal += cell.checksTotal;
-        validReps += cell.reps - cell.errored;
         erroredReps += cell.errored;
       }
     }
@@ -794,7 +791,6 @@ export function formatGradientHtml(result: GradientResult): string {
       checksTotal,
       tokensIn,
       tokensOut,
-      validReps,
       erroredReps,
     };
   };
@@ -818,7 +814,7 @@ export function formatGradientHtml(result: GradientResult): string {
       ${isWinner ? '<div class="score-crown">★ best quality</div>' : ''}
       <div class="score-method"><span class="score-dot" style="background:${METHOD_COLOURS[r.level.id]}"></span>${escapeHtml(r.level.label)} <span class="score-id">${escapeHtml(r.level.id)}</span></div>
       <div class="score-ratio" style="color:${rateColour(ratio)}">${Math.round(ratio * 100)}<span class="score-pct">%</span></div>
-      <div class="score-ratio-sub">checks passed (${r.checksPassed}/${r.checksTotal})</div>
+      <div class="score-ratio-sub">artifact checks passed (${r.checksPassed}/${r.checksTotal}; ${r.erroredReps} errored reps)</div>
       ${liftHtml}
       <div class="score-stats">
         <div><span class="score-stat-label">perfect cells</span><span class="score-stat-val">${r.perfectCells}/${r.totalCells}</span></div>
@@ -873,18 +869,17 @@ export function formatGradientHtml(result: GradientResult): string {
     if (cell.reps === 0) {
       return `<div class="heatmap-cell empty" title="${escapeHtml(`${model} / ${level.id} / ${fixtureNick(fix)}: no data`)}"></div>`;
     }
-    if (cell.checkRatio === null) {
+    if (cell.checkRatio === null || cell.errored === cell.reps) {
       return `<div class="heatmap-cell errored" title="${escapeHtml(`${model} / ${level.id} / ${fixtureNick(fix)}: ${cell.errored}/${cell.reps} errored`)}"><span class="cell-pct">err</span><span class="cell-sub">${cell.errored}/${cell.reps}</span></div>`;
     }
-    const validReps = cell.reps - cell.errored;
     const pct = Math.round(cell.checkRatio * 100);
     const sub =
-      validReps > 1 && cell.fullPassRatio !== null ? `${cell.fullPass}/${validReps} perfect` : '';
+      cell.reps > 1 && cell.fullPassRatio !== null ? `${cell.fullPass}/${cell.reps} perfect` : '';
     const fullPct = cell.fullPassRatio === null ? '—' : `${Math.round(cell.fullPassRatio * 100)}%`;
     const tooltip =
       `${model} / ${level.id} / ${fixtureNick(fix)}\n` +
       `${cell.checksPassed}/${cell.checksTotal} checks passed (${pct}%)\n` +
-      `${cell.fullPass}/${validReps} reps with all checks passing (${fullPct})` +
+      `${cell.fullPass}/${cell.reps} reps with all checks passing (${fullPct})` +
       (cell.errored ? `\n+${cell.errored} rep(s) errored` : '');
     return `<div class="heatmap-cell" style="background:${rateColour(cell.checkRatio)}" title="${escapeHtml(tooltip)}"><span class="cell-pct">${pct}%</span>${sub ? `<span class="cell-sub">${sub}</span>` : ''}</div>`;
   };
@@ -986,10 +981,10 @@ export function formatGradientHtml(result: GradientResult): string {
     }
     const signal = matching.filter((r) => typeof r.deployVerified === 'boolean');
     if (signal.length === 0) {
-      return `<div class="heatmap-cell empty" title="${escapeHtml(`${model} / ${level.id} / ${fixtureNick(fix)}: no deploy attempted`)}"><span class="cell-pct">—</span></div>`;
+      return `<div class="heatmap-cell empty" title="${escapeHtml(`${model} / ${level.id} / ${fixtureNick(fix)}: no readiness observation`)}"><span class="cell-pct">—</span></div>`;
     }
     const ready = signal.filter((r) => r.deployVerified === true).length;
-    const total = signal.length;
+    const total = matching.length;
     const bg = ready === total ? '#1f6f3f' : ready > 0 ? '#7a5a1f' : '#6f1f2a';
     const icon = ready === total ? '✅' : ready > 0 ? '◐' : '❌';
     const sub = total > 1 ? `${ready}/${total}` : '';
@@ -1003,12 +998,11 @@ export function formatGradientHtml(result: GradientResult): string {
     ? ''
     : `<section class="heatmap-block">
     <p class="heatmap-explainer">
-      Ground truth measured by the harness (not the agent's own claims): did the run's workload
-      actually reach <strong>Running/Ready</strong> on the cluster (<code>verifyDeploy</code> success)?
+      Did the harness observe <strong>Running/Ready</strong> pods (<code>verifyDeploy</code> success)?
       <span style="color:#3fb950">✅ all reps ready</span> ·
       <span style="color:#d8a13a">◐ some ready</span> ·
       <span style="color:#f85149">❌ not ready</span> ·
-      <span style="color:#8b949e">— no deploy attempted</span>.
+      <span style="color:#8b949e">— no readiness observation</span>.
       Informational only — <strong>not part of the scored checks</strong>.
     </p>
     <div class="heatmap-grid" style="${gridStyle}">
@@ -1030,42 +1024,26 @@ export function formatGradientHtml(result: GradientResult): string {
     checksPassed: number;
     checksTotal: number;
     fullPass: number;
-    validReps: number;
+    reps: number;
   }
   const scatterPoints: ScatterPoint[] = [];
   for (const level of result.levels) {
     for (const model of result.models) {
       const matching = result.runs.filter((r) => r.model === model && r.level === level.id);
       if (matching.length === 0) continue;
-      let tokensIn = 0;
-      let tokensOut = 0;
-      let checksPassed = 0;
-      let checksTotal = 0;
-      let fullPass = 0;
-      let validReps = 0;
-      for (const r of matching) {
-        tokensIn += r.tokensIn ?? 0;
-        tokensOut += r.tokensOut ?? 0;
-        if (r.error) continue;
-        validReps++;
-        let allOk = true;
-        for (const name of headlineNames) {
-          checksTotal++;
-          if (checkPassed(r, name) === true) checksPassed++;
-          else allOk = false;
-        }
-        if (allOk) fullPass++;
-      }
+      const cells = fixtures.map((fix) => aggregateCell(matching, model, level.id, fix, headlineNames));
+      const checksPassed = cells.reduce((sum, cell) => sum + cell.checksPassed, 0);
+      const checksTotal = cells.reduce((sum, cell) => sum + cell.checksTotal, 0);
       scatterPoints.push({
         level,
         model,
-        tokensIn,
-        tokensOut,
+        tokensIn: sumTokens(matching, 'tokensIn'),
+        tokensOut: sumTokens(matching, 'tokensOut'),
         rate: checksTotal === 0 ? 0 : checksPassed / checksTotal,
         checksPassed,
         checksTotal,
-        fullPass,
-        validReps,
+        fullPass: cells.reduce((sum, cell) => sum + cell.fullPass, 0),
+        reps: matching.length,
       });
     }
   }
@@ -1162,7 +1140,7 @@ export function formatGradientHtml(result: GradientResult): string {
       const y = yOf(p.rate);
       const r = rOf(p.tokensOut);
       const colour = METHOD_COLOURS[p.level.id];
-      const title = `${p.level.id} · ${p.model}  —  ${p.checksPassed}/${p.checksTotal} checks passed (${Math.round(p.rate * 100)}%)  ·  ${p.fullPass}/${p.validReps} reps perfect  ·  ${fmtKTokens(p.tokensIn)} in  ·  ${fmtKTokens(p.tokensOut)} out`;
+      const title = `${p.level.id} · ${p.model}  —  ${p.checksPassed}/${p.checksTotal} checks passed (${Math.round(p.rate * 100)}%)  ·  ${p.fullPass}/${p.reps} reps perfect  ·  ${fmtKTokens(p.tokensIn)} in  ·  ${fmtKTokens(p.tokensOut)} out`;
       // Find any existing dot within 28px; stack the label below it.
       const slot = placed.find((s) => Math.hypot(s.x - x, s.y - y) < 28);
       let labelDy = 4;
@@ -1258,11 +1236,9 @@ export function formatGradientHtml(result: GradientResult): string {
       let passed = 0;
       let total = 0;
       for (const r of result.runs) {
-        if (r.level !== levelId || r.error) continue;
-        const c = r.checks.find((x) => x.name === checkName);
-        if (!c) continue;
+        if (r.level !== levelId) continue;
         total++;
-        if (c.passed) passed++;
+        if (!r.error && checkPassed(r, checkName)) passed++;
       }
       return { passed, total };
     };

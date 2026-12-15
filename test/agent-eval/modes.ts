@@ -172,7 +172,7 @@ export async function ensureNamespace(ctx: AzureContext, namespace: string): Pro
 
 /**
  * Idempotent preflight that makes the eval AKS cluster disposable: reuse a
- * healthy cluster or create the next-indexed one, wire ACR pull, refresh
+ * healthy Automatic cluster or create the next-indexed one, refresh
  * kubeconfig, and ensure the namespace — so a sweep never blocks on teardown.
  * Delegates to scripts/ensure-eval-cluster.sh (single source of truth). The
  * script's `RESOLVED_CLUSTER=` line is read back into `ctx.clusterName` /
@@ -188,7 +188,7 @@ export async function ensureEvalCluster(ctx: AzureContext = loadAzureContext()):
   }
   const script = join(__dirname, '..', '..', 'scripts', 'ensure-eval-cluster.sh');
   console.error(
-    '[gradient] ensuring eval AKS cluster (reuse-or-create incremental name, attach ACR, refresh kubeconfig, ensure namespace)…',
+    '[gradient] ensuring eval AKS Automatic cluster (reuse or create, refresh kubeconfig, ensure namespace)…',
   );
   try {
     const { stdout, stderr } = await execFileP('bash', [script], {
@@ -271,8 +271,8 @@ export function buildEvalEnvelope(
     `- Use these Azure values (do NOT prompt the user — accept as confirmed): ` +
     `registry=\`${ctx.registry}\`, resourceGroup=\`${ctx.resourceGroup}\`, clusterName=\`${ctx.clusterName}\`, namespace=\`${ctx.namespace}\`, imageName=\`${ctx.imageName}\`.\n` +
     `- Use createFile (paths relative to the working directory) to write every artefact to disk.\n` +
-    `- The harness provides built-in operational tools: \`dockerBuild\` (build the image locally), \`pushImage\` (tag the built image to a registry reference and push it, verifying it landed), \`kubectlApply\` (apply manifests), and \`verifyDeploy\` (confirm the workload actually reaches Ready). Use these for the build/push/apply/verify steps — the CA MCP surface has no push or apply tool of its own.\n` +
-    `- You MUST \`pushImage\` the built image to the registry BEFORE applying manifests, targeting \`${ctx.registry}/${ctx.imageName}:latest\` (or another tag). Every Kubernetes \`image:\` field MUST exactly match the reference you pushed.\n` +
+    `- Use the harness tools \`dockerBuild\`, \`pushImage\`, \`kubectlApply\` and \`verifyDeploy\` for the measured build/push/apply/verify steps.\n` +
+    `- You MUST \`pushImage\` the built image to \`${ctx.registry}/${ctx.imageName}\` with a unique, explicit non-latest tag BEFORE applying manifests. Every application \`image:\` field MUST exactly match the reference you pushed.\n` +
     `- After writing Kubernetes manifests to disk, call \`kubectlApply\` with the manifests directory (e.g. \`{ "path": "k8s", "namespace": "${ctx.namespace}" }\`). A successful apply ONLY creates the objects — it does NOT mean the pods are healthy.\n` +
     `- You MUST then call \`verifyDeploy\` with \`{ "namespace": "${ctx.namespace}" }\` to confirm the pods reach Running/Ready. The deploy is only done when verifyDeploy returns success:true.\n` +
     `- If \`verifyDeploy\` returns success:false, treat it like a real operator would: READ the returned pod waitingReasons/waitingMessages, lastTerminated and logs, FIX the root cause (edit the manifest with createFile — e.g. add a numeric \`securityContext.runAsUser\` if the kubelet complains about a non-numeric user; or rebuild+repush if the image is missing/mismatched; or deploy a missing backing service), then call \`kubectlApply\` and \`verifyDeploy\` again. Iterate up to 3 rounds before giving up.\n` +

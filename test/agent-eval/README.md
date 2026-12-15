@@ -22,11 +22,11 @@ command.
 | `requires-azure-base`  | Strict allowlist: every `FROM` must be on `mcr.microsoft.com/`, or a recognized stack with no MCR equivalent (Maven/Tomcat/WildFly/Go/…), or carry a `# WHY-NOT-MCR:` annotation. Public bases with a known MCR equivalent (Node/JDK/Python/.NET) and unrecognized/unparseable bases **fail**. |
 | `has-required-labels`  | Dockerfile carries `com.azure.containerizationassist.createdby`; K8s manifests carry `app.kubernetes.io/{name,managed-by}`. |
 
-A run passes when every selected check passes.
+A perfect artifact score means every headline check passed. The HTML artifact rates count errored attempts in the denominator; deploy readiness is reported separately. Neither score measures HTTP behavior, persistence, or application migration success. The `bare` path has a shorter task, so token totals do not compare equivalent deployment work. For a profile-verified differential workload test, see [Paired AKS workload compatibility eval](../aks-live/README.md).
 
 ## Setup
 
-Needs Foundry creds, Docker, and an Azure ACR + AKS the agent can push/deploy to.
+Needs Foundry creds, Docker, Azure CLI, `kubectl`, `kubelogin`, and an ACR + AKS Automatic cluster the agent can push/deploy to. The Azure identity needs Kubernetes permissions to create namespaces and manage eval workloads.
 
 **1. `.env` (repo root)** — create it with your Foundry resource's key and
 endpoint:
@@ -42,14 +42,13 @@ AZURE_FOUNDRY_ENDPOINT=https://<resource>.services.ai.azure.com/openai/v1
 RG=ca-agent-eval; LOC=southcentralus; ACR=caagentevalacr; AKS=ca-agent-eval-aks
 az group create -n $RG -l $LOC
 az acr create  -n $ACR -g $RG --sku Basic
-az aks create  -n $AKS -g $RG --node-count 1 --enable-managed-identity
+az aks create  -n $AKS -g $RG --sku automatic
 az aks get-credentials -n $AKS -g $RG
+kubelogin convert-kubeconfig --context "$AKS" -l azurecli
 kubectl create namespace eval-ns
 ```
 
-`--attach-acr` is intentionally omitted (needs Owner on the ACR to create the
-AcrPull role assignment). Grant `AcrPull` to the AKS kubelet identity out of
-band instead — pods will `ImagePullBackOff` otherwise.
+Grant the AKS kubelet identity pull access out of band: `AcrPull` for a registry using RBAC Registry Permissions, or `Container Registry Repository Reader` for RBAC Registry + ABAC Repository Permissions. The preflight does not configure or verify these grants.
 
 **3. Point the harness at it** (optional — these are the defaults):
 
@@ -118,13 +117,7 @@ your **deployment name**. Use `azure:` for OpenAI-catalog deployments (`gpt-4o`,
 ## CI
 
 [`.azure-pipelines/agent-eval.yaml`](../../.azure-pipelines/agent-eval.yaml) runs the gradient sweep in
-Azure DevOps on merges to `main` that touch `skills/**` and on manual runs
-(PRs do not trigger it — the sweep is too slow to gate PRs on). It
+Azure DevOps manually (`trigger: none`, `pr: none`). It
 authenticates to Azure through a **service connection** (no stored Azure
 secrets) and reads the Foundry credentials from the `ca-agent-eval-foundry`
-variable group. Every run uses the full matrix — all three paths (`bare`,
-`mcp`, `skills`) across every fixture and model — so each run shows the skills
-path's lift over the `bare` control and `mcp`. Merges to `main` run 3 reps for
-a robust comparison; manual runs honor the `reps` parameter. The JSON and HTML
-reports are published as a pipeline artifact. See the pipeline header for the
-one-time service-connection + variable-group setup.
+variable group. The pipeline parameters select paths, fixtures, models, and repetitions. The JSON and HTML reports are published as a pipeline artifact.
