@@ -40,13 +40,19 @@ jobs:
       - name: Create npm tarball
         run: npm pack
 
+      - name: Install npm with release-age support for skill discovery
+        run: npm install --global npm@11.21.3
+
       - name: Verify native Copilot discovery of packaged skills
+        env:
+          NPM_CONFIG_USERCONFIG: ${{ github.workspace }}/.npmrc
         run: |
           export COPILOT_HOME="$RUNNER_TEMP/packed-skills"
           mkdir -p "$COPILOT_HOME"
           tar -xzf containerization-assist-mcp-*.tgz -C "$COPILOT_HOME" --strip-components=1 package/skills
           cd "$COPILOT_HOME"
-          npx --yes --package=@github/copilot@1.0.123 copilot skill list --json > discovered.json
+          test "$(npm config get min-release-age)" = 7
+          npm exec --yes --package=@github/copilot@1.0.123 -- copilot skill list --json > discovered.json
           jq -e 'map(select(.source == "personal-copilot" and .enabled) | .name) | sort ==
             ["analyze-repo", "deploy-to-aks", "fix-dockerfile", "generate-dockerfile", "generate-k8s-manifests"]' discovered.json
 
