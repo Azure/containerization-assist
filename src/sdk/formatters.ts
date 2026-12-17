@@ -845,8 +845,9 @@ export const formatOpsResult = createFormatter(formatOpsResultProse);
  */
 type FormatterFunction<T> = (result: T, options?: FormatterOptions) => string;
 
-export const formatValidateDeploymentArtifactsResult = (report: ArtifactReport): string =>
-  JSON.stringify(report, null, 2);
+export const formatValidateDeploymentArtifactsResult: FormatterFunction<ArtifactReport> = (
+  report,
+) => JSON.stringify(report, null, 2);
 
 /**
  * Registry of all available formatters with their expected result types.

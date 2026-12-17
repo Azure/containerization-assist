@@ -2,58 +2,62 @@ import { isScalar, parseAllDocuments } from 'yaml';
 import { z } from 'zod';
 
 const text = z.string().min(1);
+const stringMap = z.record(z.string(), z.string());
+const object = z.record(z.string(), z.unknown());
+
+// Kubernetes decodes null optional fields as unset. Apply this at field boundaries
+// only, so required fields, map entries and array elements retain their own schemas.
+function optionalField<T extends z.ZodType>(schema: T): z.ZodType<z.output<T> | undefined> {
+  return z.preprocess((value) => (value === null ? undefined : value), schema.optional());
+}
 const metadata = z.object({
-  name: text.optional(),
-  generateName: text.optional(),
-  namespace: text.optional(),
-  labels: z.record(z.string()).optional(),
-  annotations: z.record(z.string()).optional(),
+  name: optionalField(text),
+  generateName: optionalField(text),
+  namespace: optionalField(text),
+  labels: optionalField(stringMap),
+  annotations: optionalField(stringMap),
 });
 const security = z.object({
-  privileged: z.boolean().optional(),
-  runAsNonRoot: z.boolean().optional(),
-  allowPrivilegeEscalation: z.boolean().optional(),
-  seccompProfile: z.object({ type: text }).optional(),
-  capabilities: z
-    .object({ add: z.array(text).optional(), drop: z.array(text).optional() })
-    .optional(),
+  privileged: optionalField(z.boolean()),
+  runAsNonRoot: optionalField(z.boolean()),
+  allowPrivilegeEscalation: optionalField(z.boolean()),
+  seccompProfile: optionalField(z.object({ type: text })),
+  capabilities: optionalField(
+    z.object({ add: optionalField(z.array(text)), drop: optionalField(z.array(text)) }),
+  ),
 });
-const probe = z.record(z.unknown());
 const container = z.object({
   name: text,
   image: text,
-  livenessProbe: probe.optional(),
-  readinessProbe: probe.optional(),
-  securityContext: security.optional(),
-  ports: z.array(z.object({ hostPort: z.number().optional() })).optional(),
-  resources: z
-    .object({
-      requests: z.record(z.unknown()).optional(),
-      limits: z.record(z.unknown()).optional(),
-    })
-    .optional(),
+  livenessProbe: optionalField(object),
+  readinessProbe: optionalField(object),
+  securityContext: optionalField(security),
+  ports: optionalField(z.array(z.object({ hostPort: optionalField(z.number()) }))),
+  resources: optionalField(
+    z.object({ requests: optionalField(object), limits: optionalField(object) }),
+  ),
 });
 const pod = z.object({
-  metadata: metadata.optional(),
+  metadata: optionalField(metadata),
   spec: z.object({
     containers: z.array(container).nonempty(),
-    initContainers: z.array(container).optional(),
-    ephemeralContainers: z.array(container).optional(),
-    os: z.object({ name: z.enum(['linux', 'windows']) }).optional(),
-    nodeSelector: z.record(z.string()).optional(),
-    hostNetwork: z.boolean().optional(),
-    hostPID: z.boolean().optional(),
-    hostIPC: z.boolean().optional(),
-    securityContext: security.optional(),
-    serviceAccountName: text.optional(),
-    affinity: z.object({ podAntiAffinity: z.record(z.unknown()).optional() }).optional(),
-    topologySpreadConstraints: z.array(z.unknown()).optional(),
+    initContainers: optionalField(z.array(container)),
+    ephemeralContainers: optionalField(z.array(container)),
+    os: optionalField(z.object({ name: z.enum(['linux', 'windows']) })),
+    nodeSelector: optionalField(stringMap),
+    hostNetwork: optionalField(z.boolean()),
+    hostPID: optionalField(z.boolean()),
+    hostIPC: optionalField(z.boolean()),
+    securityContext: optionalField(security),
+    serviceAccountName: optionalField(text),
+    affinity: optionalField(z.object({ podAntiAffinity: optionalField(object) })),
+    topologySpreadConstraints: optionalField(z.array(object)),
   }),
 });
 export type Pod = z.infer<typeof pod>;
 export type Container = z.infer<typeof container>;
 
-const envelope = z.object({ apiVersion: text, kind: text, metadata, spec: z.unknown() });
+const envelope = z.object({ apiVersion: text, kind: text, metadata, spec: z.unknown().optional() });
 export type Resource = z.infer<typeof envelope>;
 export function readResources(content: string): Resource[] {
   const resources: Resource[] = [];

@@ -38,11 +38,11 @@ export type Report = (
 ) => void;
 
 function assignmentStatus(assignment: Assignment, ns: string, target: Target): Status {
-  if (assignment?.excludedNamespaces?.includes(ns)) {
-    return 'not-applicable';
-  }
   if (ns !== target.namespace || !assignment) {
     return 'unknown';
+  }
+  if (assignment.excludedNamespaces?.includes(ns)) {
+    return 'not-applicable';
   }
   return { enforce: 'fail', warn: 'warn', off: 'not-applicable' }[assignment.mode] as Status;
 }
@@ -241,7 +241,7 @@ function checkContainerSecurity(
   c: Container,
   field: string,
   spec: Pod['spec'],
-  target: Target,
+  restricted: boolean,
   security: (rule: string, field: string, evidence: string) => void,
 ): void {
   if (c.securityContext?.privileged) {
@@ -252,7 +252,7 @@ function checkContainerSecurity(
     );
   }
   const sc = c.securityContext;
-  const restrictedLinux = target.podSecurity?.level === 'restricted' && spec.os?.name !== 'windows';
+  const restrictedLinux = restricted && spec.os?.name !== 'windows';
   if (
     sc?.capabilities?.add?.some(
       (cap) => !baselineCaps.has(cap) || (restrictedLinux && cap !== 'NET_BIND_SERVICE'),
@@ -300,7 +300,7 @@ function checkContainerSecurity(
     }
   }
   if (
-    target.podSecurity?.level === 'restricted' &&
+    restricted &&
     (c.securityContext?.runAsNonRoot ?? spec.securityContext?.runAsNonRoot) !== true
   ) {
     security(
@@ -347,7 +347,19 @@ export function checkPod(
     );
   }
 
-  const securityStatus = assignmentStatus(target.podSecurity, ns, target);
+  const podSecurity = ns === target.namespace ? target.podSecurity : undefined;
+  const securityStatus = assignmentStatus(podSecurity, ns, target);
+  const restricted = podSecurity?.level === 'restricted';
+  if (!podSecurity) {
+    report(
+      'pss.assignment',
+      'coverage',
+      'unknown',
+      base,
+      `No effective Pod Security Standards assignment and level supplied for namespace ${ns}.`,
+      pss,
+    );
+  }
   function security(rule: string, field: string, evidence: string): void {
     report(`pss.${rule}`, 'admission', securityStatus, field, evidence, pss);
   }
@@ -363,7 +375,7 @@ export function checkPod(
       'Explicit Unconfined pod seccomp profile.',
     );
   }
-  if (target.podSecurity?.level === 'restricted' && spec.securityContext?.runAsNonRoot === false) {
+  if (restricted && spec.securityContext?.runAsNonRoot === false) {
     security(
       'non-root',
       `${base}/securityContext/runAsNonRoot`,
@@ -375,7 +387,7 @@ export function checkPod(
       const field = `${base}/${group}/${index}`;
       checkImage(c, `${field}/image`, input, ns, report);
       osCheck(workloadOS, c.image, input, `${field}/image`, report);
-      checkContainerSecurity(c, field, spec, target, security);
+      checkContainerSecurity(c, field, spec, restricted, security);
       if (group === 'containers') {
         checkProbes(c, field, ns, target, report);
         for (const key of ['cpu', 'memory']) {

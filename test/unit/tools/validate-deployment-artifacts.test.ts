@@ -145,6 +145,46 @@ describe('rendered artifact validation', () => {
         .every((f) => f.field.startsWith('/spec/containers/')),
     ).toBe(true);
   });
+  it.each([
+    ['apps', 'not-applicable'],
+    ['other', 'unknown'],
+  ])(
+    'limits explicit no-latest and PSS namespace exclusions to the profile scope: %s',
+    async (namespace, status) => {
+      const excludedNamespaces = ['apps', 'other'];
+      const findings = await check(
+        { ...pod, metadata: { ...pod.metadata, namespace }, spec: { ...pod.spec, hostPID: true } },
+        {
+          ...target,
+          noLatestV2: { mode: 'enforce', excludedNamespaces },
+          podSecurity: { mode: 'enforce', level: 'baseline', excludedNamespaces },
+        },
+      );
+      for (const ruleId of ['safeguards.no-latest.v2', 'pss.hostPID']) {
+        expect(findings.find((f) => f.ruleId === ruleId)?.status).toBe(status);
+      }
+    },
+  );
+  it('reports PSS coverage once per pod spec when no effective level is known', async () => {
+    for (const profile of [
+      { ...target, podSecurity: undefined },
+      { ...target, namespace: 'elsewhere' },
+    ]) {
+      const findings = await check(
+        { ...pod, metadata: { ...pod.metadata, namespace: 'apps' } },
+        profile,
+      );
+      expect(findings.filter((f) => f.ruleId.startsWith('pss.'))).toEqual([
+        expect.objectContaining({
+          ruleId: 'pss.assignment',
+          category: 'coverage',
+          status: 'unknown',
+          field: '/spec',
+        }),
+      ]);
+    }
+    expect((await check(pod)).some((f) => f.ruleId === 'pss.assignment')).toBe(false);
+  });
   it('uses declared Windows selectors and exact image OS evidence, including Standard Windows pools', async () => {
     const windows = {
       ...pod,
@@ -249,6 +289,12 @@ describe('rendered artifact validation', () => {
     '[',
     'kind: Pod\nkind: Pod',
     stringify({ ...pod, spec: { containers: [] } }),
+    stringify({ ...pod, spec: { containers: null } }),
+    stringify({ ...pod, spec: { containers: [null] } }),
+    stringify({ ...pod, spec: { containers: [{ ...container, image: null }] } }),
+    stringify({ ...pod, spec: { ...pod.spec, initContainers: [null] } }),
+    stringify({ ...pod, spec: { ...pod.spec, topologySpreadConstraints: [null] } }),
+    stringify({ ...pod, metadata: { name: 'web', labels: { app: null } } }),
     stringify({ apiVersion: 'v1', kind: 'List', items: [pod, 42] }),
   ])('returns failure for invalid bundle %#', async (renderedYaml) => {
     expect((await validateDeploymentArtifacts({ target, renderedYaml })).ok).toBe(false);
@@ -286,12 +332,22 @@ describe('rendered artifact validation', () => {
       suggestions: [],
     }));
     const ctx = createToolContext(createLogger({ name: 'test', level: 'silent' }));
-    const renderedYaml = stringify(pod);
+    const renderedYaml = stringify({
+      ...pod,
+      metadata: { ...pod.metadata, annotations: null },
+      spec: {
+        affinity: null,
+        securityContext: null,
+        ephemeralContainers: null,
+        containers: [{ ...container, resources: { requests: null }, securityContext: null }],
+      },
+    });
     const result = await validator.handler(
       { target, renderedYaml },
       { ...ctx, policy: { evaluate } as unknown as NonNullable<typeof ctx.policy> },
     );
     expect(result.ok && result.value.organizationPolicy?.passed).toBe(true);
+    expect(result.ok && result.value.findings).toEqual(await check(pod));
     expect(evaluate).toHaveBeenCalledWith(renderedYaml);
     expect(JSON.stringify(createToolLogEntry(validator.name, { renderedYaml }))).not.toContain(
       'app:latest',

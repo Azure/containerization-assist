@@ -46,7 +46,7 @@ export const validateDeploymentArtifactsSchema = z.object({
       'Offline effective facts. Omit an assignment if its version, parameters or applicability are unknown. No SKU-based safeguard defaults.',
     ),
   imageOperatingSystems: z
-    .record(z.array(z.enum(['linux', 'windows'])).nonempty())
+    .record(z.string(), z.array(z.enum(['linux', 'windows'])).nonempty())
     .optional()
     .describe('Complete observed OS sets keyed by exact rendered image reference.'),
 });
