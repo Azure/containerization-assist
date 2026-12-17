@@ -13,6 +13,11 @@ from unittest.mock import patch
 import evaluate
 
 
+GATEKEEPER = 'admission webhook "validation.gatekeeper.sh" denied the request: '
+TAG_REASON = "Please specify an explicit, versioned image tag such as '1.0' for container web."
+PROBE_REASON = 'Container <web> in your Pod <app> has no <livenessProbe>. Required probes: [livenessProbe readinessProbe]'
+
+
 def result(value='', error=''):
     text = value if isinstance(value, str) else json.dumps(value)
     return subprocess.CompletedProcess([], bool(error), text, error)
@@ -52,9 +57,9 @@ class LiveEval(unittest.TestCase):
                 c = data['spec']['containers'][0]
                 self.assertTrue(data['spec']['schedulingGates'])
                 if effective == 'enforce' and c['image'].endswith(':latest'):
-                    return result(error='admission webhook denied the request: latest is disallowed')
+                    return result(error=GATEKEEPER + '[image-constraint] ' + TAG_REASON)
                 if effective == 'enforce' and 'readinessProbe' not in c:
-                    return result(error='admission webhook denied the request: required probes missing')
+                    return result(error=GATEKEEPER + '[probe-constraint] ' + PROBE_REASON)
                 return result(data)
 
             records = {}
@@ -69,6 +74,50 @@ class LiveEval(unittest.TestCase):
         self.assertEqual(evaluate.decision('latest', result(error='Forbidden: cannot create pods')), 'error')
         self.assertEqual(evaluate.decision('latest', result(error='denied the request: quota exceeded')), 'error')
         self.assertNotIn('schedulingGates', base['spec'])
+
+    def test_unrelated_admission_denials_do_not_credit_safeguards(self):
+        for case, stderr in [
+            ('latest', 'Error from server (Forbidden): violates PodSecurity "restricted:latest": runAsNonRoot'),
+            ('latest', GATEKEEPER + '[allowed-registries] image python:latest is not from an allowed registry'),
+            ('latest', 'admission webhook "other.example.org" denied the request: ' + TAG_REASON),
+            ('latest', 'Warning: ' + TAG_REASON + '\n' + GATEKEEPER + 'quota exceeded'),
+            ('no-probes', GATEKEEPER + '[image-policy] image probe:v2 is not allowed'),
+            ('no-probes', GATEKEEPER + TAG_REASON),
+        ]:
+            with self.subTest(case=case, stderr=stderr):
+                self.assertEqual(evaluate.decision(case, result(error=stderr)), 'error')
+
+    def test_failed_wait_captures_pod_before_cleanup_and_preserves_readiness_error(self):
+        base = evaluate.pod('web', 'python:3.13', 'web')
+        pod_status = {'metadata': {'uid': 'web-uid'}, 'status': {'containerStatuses': [
+            {'name': 'web', 'state': {'waiting': {'reason': 'ImagePullBackOff'}}}]}}
+        for snapshot in (result(pod_status), result(error='Forbidden: cannot get pods')):
+            with self.subTest(snapshot=snapshot):
+                calls = []
+
+                def fake(*args, data=None, **kwargs):
+                    calls.append(args[:2])
+                    if args[:2] == ('get', 'storageclass'):
+                        return result({'reclaimPolicy': 'Delete', 'provisioner': 'disk.csi.azure.com'})
+                    if args[0] == 'create':
+                        return result(data)
+                    if args[0] == 'wait':
+                        return result(error='timed out waiting for pod/web to become Ready')
+                    if args[:2] == ('get', 'pod/web'):
+                        return snapshot
+                    if args[:2] == ('get', 'events') or args[0] == 'delete':
+                        return result()
+                    self.fail(f'unexpected call: {args}')
+
+                report = {}
+                with self.assertRaisesRegex(RuntimeError, 'timed out waiting for pod/web'):
+                    evaluate.runtime(fake, base, 'managed-csi', None, report)
+                self.assertLess(calls.index(('get', 'pod/web')), calls.index(('delete', 'pod/web')))
+                self.assertEqual(calls[-1], ('delete', 'persistentvolumeclaim/web'))
+                if snapshot.returncode:
+                    self.assertEqual(report['podStatusErrors']['pod/web'], snapshot.stderr)
+                else:
+                    self.assertEqual(report['pods'], [pod_status])
 
     def test_runtime_requires_data_after_replacement_and_cleans_up(self):
         for lose_data in (False, True):

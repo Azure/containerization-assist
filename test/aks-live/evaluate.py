@@ -82,17 +82,22 @@ def pod(name, image, claim, service_account=None):
     return {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': name, 'labels': labels}, 'spec': spec}
 
 
-# Only a policy response that identifies this case counts as the expected denial.
-NEGATIVES = {'latest': r'latest|explicit.version', 'no-probes': r'probe'}
+# Match the documented AKS Deployment Safeguards rejection reasons. Quoted
+# image names, Pod Security versions and warnings are not rejection reasons.
+NEGATIVES = {
+    'latest': r'Please specify an explicit, versioned image tag\b',
+    'no-probes': r'Container \S+ in your Pod \S+ has no <?(?:readiness|liveness)Probe>?\. Required probes:',
+}
 
 
 def decision(case, response):
     if not response.returncode:
         return 'admitted'
-    if (case in NEGATIVES and re.search(r'denied the request|violates PodSecurity', response.stderr, re.I)
-            and re.search(NEGATIVES[case], response.stderr, re.I)):
-        return 'denied'
-    return 'error'
+    if case not in NEGATIVES:
+        return 'error'
+    denial = re.search(r'admission webhook "validation\.gatekeeper\.sh" denied the request:\s*'
+                       r'(?:\[[^\]\n]+\][ \t]+)?' + NEGATIVES[case], response.stderr, re.I)
+    return 'denied' if denial else 'error'
 
 
 def admission(k, base, effective, results):
@@ -151,9 +156,21 @@ def runtime(k, base, storage, identity, report):
 
     def ready(workload):
         obj = create(workload)
-        output(k('wait', '--for=condition=Ready', 'pod/' + obj['metadata']['name'], '--timeout=10m', timeout=630))
-        live = json.loads(output(k('get', 'pod/' + obj['metadata']['name'], '-o', 'json')))
-        report.setdefault('pods', []).append(live)
+        resource = 'pod/' + obj['metadata']['name']
+
+        def capture_status():
+            live = json.loads(output(k('get', resource, '-o', 'json')))
+            report.setdefault('pods', []).append(live)
+
+        try:
+            output(k('wait', '--for=condition=Ready', resource, '--timeout=10m', timeout=630))
+        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+            try:
+                capture_status()
+            except (RuntimeError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                report.setdefault('podStatusErrors', {})[resource] = str(exc)
+            raise
+        capture_status()
         return obj['metadata']['uid']
 
     try:
