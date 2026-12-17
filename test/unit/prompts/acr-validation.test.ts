@@ -17,4 +17,14 @@ describe.each([
     expect(instructions).toMatch(/LegacyRegistryPermissions[^\n]+AcrPull/);
     expect(instructions).not.toMatch(/az aks update[^\n`]*--attach-acr/);
   });
+
+  it('distinguishes inconclusive diagnostics from pull authorization failures', () => {
+    expect(instructions).toMatch(/DNS, firewall, and caller diagnostic permissions/i);
+    expect(instructions).toMatch(/do not change roles on an inconclusive result/i);
+  });
+
+  it('checks the kubelet identity and requires the workload to pull its intended image', () => {
+    expect(instructions).toMatch(/kubelet identity\), not the user pushing the image/i);
+    expect(instructions).toMatch(/confirm the deployed workload pulls the intended image/i);
+  });
 });
