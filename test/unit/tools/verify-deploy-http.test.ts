@@ -1,7 +1,7 @@
 import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { checkPodHttp } from '../../../src/tools/verify-deploy/http-check';
 
@@ -20,6 +20,7 @@ describe('pod HTTP verification', () => {
       const { port } = server.address() as AddressInfo;
       const forward = Object.assign(new EventEmitter(), {
         stdout: Readable.from([`Forwarding from 127.0.0.1:${port} -> 8080\n`]),
+        stderr: Readable.from([]),
         kill: jest.fn(),
       });
       jest.mocked(spawn).mockReturnValueOnce(forward as unknown as ReturnType<typeof spawn>);
@@ -55,15 +56,39 @@ describe('pod HTTP verification', () => {
     },
   );
 
-  it('distinguishes inability to establish the port-forward from a failed HTTP check', async () => {
-    const forward = Object.assign(new EventEmitter(), {
-      stdout: Readable.from([]),
-      kill: jest.fn(),
-    });
-    jest.mocked(spawn).mockReturnValueOnce(forward as unknown as ReturnType<typeof spawn>);
-    const result = checkPodHttp('ctx', 'prod', 'app', { port: 8080, path: '/version' });
-    forward.emit('close', 1);
-    expect(await result).toMatchObject({ status: 'not-tested' });
-    expect(jest.mocked(spawn).mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
-  });
+  it.each([
+    {
+      chunks: ['error: ', 'Forbidden: cannot create pods/portforward\n'],
+      code: 1,
+      signal: null,
+      diagnostic: 'code 1: error: Forbidden: cannot create pods/portforward',
+    },
+    { chunks: [' \n'], code: 17, signal: null, diagnostic: 'code 17' },
+    { chunks: [], code: null, signal: 'SIGTERM', diagnostic: 'signal SIGTERM' },
+    {
+      chunks: ['x'.repeat(2047), 'xyz', 'discarded'],
+      code: 1,
+      signal: null,
+      diagnostic: `code 1: ${'x'.repeat(2048)} [stderr truncated]`,
+    },
+  ])(
+    'reports a bounded diagnostic for kubectl exit $code/$signal',
+    async ({ chunks, code, signal, diagnostic }) => {
+      const forward = Object.assign(new EventEmitter(), {
+        stdout: Readable.from([]),
+        stderr: new PassThrough(),
+        kill: jest.fn(),
+      });
+      jest.mocked(spawn).mockReturnValueOnce(forward as unknown as ReturnType<typeof spawn>);
+      const result = checkPodHttp('ctx', 'prod', 'app', { port: 8080, path: '/version' });
+      for (const chunk of chunks) forward.stderr.write(chunk);
+      forward.stderr.end();
+      forward.emit('close', code, signal);
+      expect(await result).toMatchObject({
+        status: 'not-tested',
+        message: `Pod port-forward unavailable; HTTP not tested: kubectl port-forward exited with ${diagnostic}`,
+      });
+      expect(jest.mocked(spawn).mock.calls[0]?.[2]?.signal?.aborted).toBe(true);
+    },
+  );
 });

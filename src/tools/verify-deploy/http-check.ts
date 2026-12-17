@@ -5,6 +5,8 @@ import { DEFAULT_TIMEOUTS } from '@/config/constants';
 import { extractErrorMessage } from '@/lib/errors';
 import { httpEndpointSchema, type VerifyDeployParams } from './schema';
 
+const MAX_STDERR_BYTES = 2048;
+
 export interface HttpCheck {
   status: 'pass' | 'fail' | 'not-tested';
   message: string;
@@ -37,14 +39,30 @@ export async function checkPodHttp(
       `deployment/${deployment}`,
       `:${port}`,
     ],
-    { stdio: ['ignore', 'pipe', 'ignore'], signal },
+    { stdio: ['ignore', 'pipe', 'pipe'], signal },
   );
+  // Drain all stderr so kubectl cannot block on a full pipe; retain only a bounded prefix.
+  const stderr = Buffer.alloc(MAX_STDERR_BYTES);
+  let retained = 0;
+  let truncated = false;
+  forward.stderr.on('data', (chunk: Buffer) => {
+    const copied = chunk.copy(stderr, retained);
+    retained += copied;
+    if (copied < chunk.length) truncated = true;
+  });
   const lines = createInterface({ input: forward.stdout });
   let attempted = false;
   try {
     const statusCode = await new Promise<number>((resolve, reject) => {
       forward.once('error', reject);
-      forward.once('close', () => reject(new Error('kubectl port-forward closed')));
+      forward.once('close', (code, exitSignal) => {
+        const reason = exitSignal ? `signal ${exitSignal}` : `code ${code}`;
+        const detail = stderr.toString('utf8', 0, retained).trim();
+        let message = `kubectl port-forward exited with ${reason}`;
+        if (detail) message += `: ${detail}`;
+        if (truncated) message += ' [stderr truncated]';
+        reject(new Error(message));
+      });
       lines.on('line', (line: string) => {
         const match = /^Forwarding from 127\.0\.0\.1:(\d+) -> (\d+)$/.exec(line);
         if (attempted || !match || Number(match[2]) !== port || signal.aborted) return;
