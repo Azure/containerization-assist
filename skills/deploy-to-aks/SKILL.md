@@ -1,6 +1,11 @@
 ---
 name: deploy-to-aks
-description: End-to-end orchestrator that takes a source repository through analysis → Dockerfile → image build → security scan → AKS cluster prep → ACR push → Kubernetes manifests → deploy → verify on a real **Azure AKS** cluster. Trigger ONLY when the user explicitly names Azure, AKS, or ACR — e.g. "deploy to AKS", "deploy to Azure", "ship to Azure", "push to ACR", "containerize and deploy to Azure", "AKS dev loop", "run this on AKS", "get this on AKS". Do **NOT** trigger on generic deployment phrasing like "deploy this app", "deploy to kubernetes", "deploy to k8s", "deploy to the cloud", "deploy to minikube", "deploy to kind", "deploy locally", or any other non-Azure target — those are not this skill. If the target is ambiguous, ask the user whether they mean AKS before starting. Required inputs: container registry login server (e.g. `myregistry.azurecr.io`), resource group, AKS cluster name. Optional: namespace, image name.
+description: >-
+  End-to-end orchestrator that takes a source repository through analysis → Dockerfile → image build → security scan → AKS cluster prep → ACR push → Kubernetes manifests → deploy → verify on a real **Azure AKS** cluster.
+  Trigger ONLY when the user explicitly names Azure, AKS, or ACR — e.g. "deploy to AKS", "deploy to Azure", "ship to Azure", "push to ACR", "containerize and deploy to Azure", "AKS dev loop", "run this on AKS", "get this on AKS".
+  Do **NOT** trigger on generic deployment phrasing like "deploy this app", "deploy to kubernetes", "deploy to k8s", "deploy to the cloud", "deploy to minikube", "deploy to kind", "deploy locally", or any other non-Azure target — those are not this skill.
+  If the target is ambiguous, ask the user whether they mean AKS before starting.
+  Required inputs: container registry login server (e.g. `myregistry.azurecr.io`), resource group, AKS cluster name. Optional: namespace, image name.
 ---
 
 # Deploy to AKS
@@ -87,7 +92,7 @@ For each target module where `detectedDatabases` is non-empty, ask:
 
 1. Do these exist as Azure PaaS services (Azure Database for PostgreSQL, Azure Cache for Redis, …)?
 2. If yes, collect server hostname(s) and database name(s) per module.
-3. Confirm the managed identity client ID for workload identity auth.
+3. Confirm the application's authentication method. If using AKS workload identity, collect the managed identity client ID and confirm that the application supports token authentication.
 
 Skip if no module has detected databases.
 
@@ -200,7 +205,7 @@ If no manifests exist for the target module(s), follow the `generate-k8s-manifes
    - `namespace` = `<namespace>`
    - `environment` = `production`
    - `image` = `<loginServer>/<imageName>:<tag>`
-   - `detectedDatabases` and `detectedEnvVars` from Step 5
+   - `detectedDatabases` and `detectedEnvVars` from Step 5, plus the confirmed endpoints and authentication method from Step 6
    - `analysis` = the analyze-repo result
 2. The skill writes one YAML file per resource to `<modulePath>/k8s/`.
 

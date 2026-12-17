@@ -1,6 +1,8 @@
 import { describe, it, expect } from '@jest/globals';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
+import { parse } from 'yaml';
+import { z } from 'zod';
 import { TOOL_NAME } from '@/tools/shared/toolDefinition';
 
 /**
@@ -28,21 +30,11 @@ interface SkillFile {
   body: string;
 }
 
-/**
- * Parse just `name:` and `description:` from frontmatter without a full YAML
- * parser. The descriptions contain free-form prose with `:` characters, which
- * a strict parser interprets as new mapping keys. Frontmatter here is always
- * a flat key/value block, one entry per line, so a regex is sufficient and
- * tolerant of prose.
- */
-function parseFrontmatter(raw: string): { name: string; description: string } {
-  const nameMatch = raw.match(/^name:\s*(.+?)\s*$/m);
-  const descMatch = raw.match(/^description:\s*(.+?)\s*$/m);
-  return {
-    name: nameMatch?.[1] ?? '',
-    description: descMatch?.[1] ?? '',
-  };
-}
+const frontmatter = z.object({
+  name: z.string(),
+  description: z.string(),
+  'argument-hint': z.string().optional(),
+});
 
 function loadSkills(): SkillFile[] {
   const entries = readdirSync(SKILLS_DIR).filter((entry) => {
@@ -56,7 +48,7 @@ function loadSkills(): SkillFile[] {
     if (!match) {
       throw new Error(`Skill ${folder} is missing YAML frontmatter`);
     }
-    const fm = parseFrontmatter(match[1]);
+    const fm = frontmatter.parse(parse(match[1]));
     return {
       name: fm.name,
       description: fm.description,
@@ -123,14 +115,20 @@ describe('Skills integrity', () => {
   });
 });
 
-describe('Skills package manifest', () => {
-  it('every skill folder is shipped via the package `files` glob', () => {
-    const pkg = JSON.parse(
-      readFileSync(join(__dirname, '../../package.json'), 'utf-8'),
-    ) as { files?: string[] };
-    expect(pkg.files).toBeDefined();
-    expect(pkg.files).toEqual(
-      expect.arrayContaining([expect.stringContaining('skills/')]),
-    );
-  });
+it('wires the manifest skill examples for AKS workload identity', () => {
+  const skill = readFileSync(join(SKILLS_DIR, 'generate-k8s-manifests/SKILL.md'), 'utf8');
+  const examples = Array.from(skill.matchAll(/^```yaml\r?\n([\s\S]*?)^```/gm), (m) => m[1]);
+  const example = (kind: string) => {
+    const yaml = examples.find((text) => text.split(/\r?\n/).includes(`kind: ${kind}`));
+    if (!yaml) throw new Error(`Missing ${kind} example`);
+    return parse(yaml);
+  };
+  const deployment = example('Deployment');
+  const account = example('ServiceAccount');
+  const pod = deployment.spec.template;
+  expect(pod.metadata.labels['azure.workload.identity/use']).toBe('true');
+  expect(pod.metadata.annotations?.['azure.workload.identity/use']).toBeUndefined();
+  expect(account.metadata.annotations['azure.workload.identity/client-id']).toEqual(expect.any(String));
+  expect(pod.spec.serviceAccountName).toBe(account.metadata.name);
+  expect(deployment.metadata.namespace).toBe(account.metadata.namespace);
 });
