@@ -69,14 +69,16 @@ Run the steps strictly in order. **Retry each step up to 2 times** before haltin
 1. `az acr list --query "[].{name:name, loginServer:loginServer}" -o json`.
 2. Picker (default = the input `registry` matched by `loginServer`, or first ACR; free-text fallback).
 3. Normalize so you retain **both** `<acrName>` and `<loginServer>`.
-4. Validate: `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer}" -o json`.
+4. Validate: `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer, roleAssignmentMode:roleAssignmentMode}" -o json`.
 5. **Validate AKS→ACR pull authorization:**
    - `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`.
-   - On failure, try `az aks update -g <resourceGroup> -n <clusterName> --attach-acr <acrName>`.
-   - If attach also fails (e.g. `AuthorizationFailed`), tell the user:
-     > "The AKS cluster cannot pull from this ACR. Attaching requires **Owner** or **User Access Administrator** on the ACR resource. Ask someone with that role to run: `az aks update -g <rg> -n <cluster> --attach-acr <acrName>`."
-   - **Halt** until pull access is verified.
-6. Confirm: "Using ACR **<loginServer>** (`<acrName>`). Cluster pull access verified."
+   - Distinguish DNS, firewall, and caller diagnostic permissions from a confirmed pull authorization denial. Do not change roles on an inconclusive result.
+   - For a confirmed authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:
+     - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.
+     - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.
+     - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.
+   - If pull access was denied, stop until the administrator corrects access and the check is repeated.
+6. Report the diagnostic outcome. A successful registry check does not prove access to a particular repository: confirm the deployed workload pulls the intended image.
 
 ### Step 5 — Analyze the repository
 
