@@ -96,7 +96,7 @@ export const orgStandardsSchema = z
     /**
      * Required labels to apply to all resources
      */
-    requiredLabels: z.record(z.string()).optional(),
+    requiredLabels: z.record(z.string(), z.string()).optional(),
 
     /**
      * Namespace naming pattern or override
@@ -279,7 +279,7 @@ export const k8sTemplateComponentSchema = z
     /**
      * The component specification (varies by type)
      */
-    spec: z.record(z.unknown()),
+    spec: z.record(z.string(), z.unknown()),
 
     /**
      * Priority for ordering (higher = higher priority)
@@ -471,7 +471,7 @@ export const configQueryInputSchema = z
     /**
      * Additional context
      */
-    context: z.record(z.unknown()).optional(),
+    context: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
