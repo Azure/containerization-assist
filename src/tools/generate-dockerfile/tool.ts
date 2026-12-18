@@ -629,11 +629,16 @@ const runPattern = createKnowledgeTool<
         envVarInstruction += ` Do NOT bake these into the image: ${secretNames.join(', ')} — inject at runtime.`;
       }
 
+      const packagingInstruction =
+        language === 'java' && input.packaging === 'war'
+          ? ` This application produces a WAR${input.entryPoint ? ` (${input.entryPoint})` : ''}. Confirm build.finalName, the build output directory and deployment context path. For a traditional WAR, use a compatible external application server; generic JVM images and executable-JAR examples alone are insufficient. Use java -jar only when executable WAR support is confirmed in the build. Match javax.servlet versus jakarta.servlet, the servlet API level and the required Java version; Tomcat 9 supports javax.servlet, while Jakarta WARs need a compatible Jakarta server. Plain Tomcat does not supply full Java EE services. Preserve the application's Java/framework/server requirements rather than upgrading them to fit a base image. Preserve the context path (do not rename to ROOT.war unless intended), run the server in the foreground (for Tomcat, catalina.sh run), and provide writable work/temp/log and deployment directories as needed with ownership matching the runtime user, including when the root filesystem is read-only.`
+          : '';
+
       // Build nextAction directive
       const nextAction: ToolNextAction = existingDockerfile
         ? {
             action: 'update-files',
-            instruction: `Update the existing Dockerfile at ${relativeDockerfilePath} by applying the enhancement recommendations. Preserve the items listed in existingDockerfile.guidance.preserve, make improvements from existingDockerfile.guidance.improve, and add missing features from existingDockerfile.guidance.addMissing. Use the base images, security considerations, optimizations, and best practices from recommendations. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}`,
+            instruction: `Update the existing Dockerfile at ${relativeDockerfilePath} by applying the enhancement recommendations. Preserve the items listed in existingDockerfile.guidance.preserve, make improvements from existingDockerfile.guidance.improve, and add missing features from existingDockerfile.guidance.addMissing. Use the base images, security considerations, optimizations, and best practices from recommendations. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
             files: [
               {
                 path: relativeDockerfilePath,
@@ -643,7 +648,7 @@ const runPattern = createKnowledgeTool<
           }
         : {
             action: 'create-files',
-            instruction: `Create a new Dockerfile at ${relativeDockerfilePath} using the base images, security considerations, optimizations, and best practices from recommendations. Follow the ${rules.buildStrategy.multistage ? 'multi-stage' : 'single-stage'} build strategy described in recommendations.buildStrategy. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}`,
+            instruction: `Create a new Dockerfile at ${relativeDockerfilePath} using the base images, security considerations, optimizations, and best practices from recommendations. Follow the ${rules.buildStrategy.multistage ? 'multi-stage' : 'single-stage'} build strategy described in recommendations.buildStrategy. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
             files: [
               {
                 path: relativeDockerfilePath,
@@ -698,6 +703,8 @@ const runPattern = createKnowledgeTool<
               language: language === 'java' || language === 'dotnet' ? language : 'other',
             }),
           ...(input.languageVersion && { languageVersion: input.languageVersion }),
+          ...(input.packaging && { packaging: input.packaging }),
+          ...(input.entryPoint && { entryPoint: input.entryPoint }),
           ...(framework &&
             framework !== 'auto-detect' && {
               frameworks: [{ name: framework }],

@@ -23,6 +23,7 @@ export interface ParsedConfig {
   dependencies?: string[];
   ports?: number[];
   entryPoint?: string;
+  packaging?: string;
   buildSystem?: {
     type: string;
     version?: string;
@@ -115,7 +116,8 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
 
     const project = pom.project;
     const artifactId = project.artifactId?.[0] || '';
-    const version = project.version?.[0] || '';
+    const version = project.version?.[0] || project.parent?.[0]?.version?.[0] || '';
+    const packaging = project.packaging?.[0]?.trim() || 'jar';
 
     let framework: string | undefined;
     const dependencies = project.dependencies?.[0]?.dependency || [];
@@ -142,6 +144,7 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
     const properties = project.properties?.[0] || {};
     const javaVersion =
       properties['java.version']?.[0] ||
+      properties['maven.compiler.release']?.[0] ||
       properties['maven.compiler.source']?.[0] ||
       properties['maven.compiler.target']?.[0];
 
@@ -151,7 +154,21 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
     else if (framework === 'micronaut') ports.push(8080);
     else ports.push(8080); // Default Java port
 
-    const entryPoint = `${artifactId}-${version}.jar`;
+    const artifactProperties: Record<string, string> = {
+      'project.artifactId': artifactId,
+      'project.version': version,
+    };
+    const finalName = (
+      project.build?.[0]?.finalName?.[0]?.trim() || `${artifactId}-${version}`
+    ).replace(
+      /\$\{(project\.artifactId|project\.version)\}/g,
+      (expression: string, key: string) => artifactProperties[key] ?? expression,
+    );
+    // Unresolved Maven expressions require an effective POM, not a guessed filename.
+    const entryPoint =
+      ['jar', 'war', 'ear'].includes(packaging) && !finalName.includes('${')
+        ? `${finalName}.${packaging}`
+        : undefined;
 
     const result: ParsedConfig = {
       language: 'java',
@@ -162,11 +179,12 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
         })
         .slice(0, 20),
       ports,
-      entryPoint,
+      packaging,
       buildSystem: {
         type: 'maven',
       },
     };
+    if (entryPoint) result.entryPoint = entryPoint;
     if (framework) result.framework = framework;
     if (javaVersion) result.languageVersion = javaVersion;
     if (project.modelVersion?.[0] && result.buildSystem) {

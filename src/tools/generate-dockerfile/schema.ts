@@ -38,6 +38,16 @@ export const generateDockerfileSchema = z.object({
       'Language version (e.g., "17", "3.11", "20"). For Java, this is the java.version from pom.xml or sourceCompatibility from build.gradle.',
     ),
   framework: z.string().optional().describe('Framework used (e.g., "spring", "django")'),
+  packaging: z
+    .string()
+    .optional()
+    .describe(
+      'Artifact packaging from analyze-repo, such as jar or war. Traditional WARs require an external application server.',
+    ),
+  entryPoint: z
+    .string()
+    .optional()
+    .describe('Artifact filename or entry point from analyze-repo. For example, orders.war.'),
   environment: environment.describe('Target environment (production, development, etc.)'),
   detectedDependencies: z
     .array(z.string())

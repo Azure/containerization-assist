@@ -65,6 +65,48 @@ describe('repository parser error causes', () => {
   });
 });
 
+describe('Maven deployment artifacts', () => {
+  it.each([
+    ['<packaging>war</packaging><build><finalName>orders</finalName></build>', 'orders.war', 'war'],
+    ['<packaging>war</packaging>', 'orders-1.0.war', 'war'],
+    ['', 'orders-1.0.jar', 'jar'],
+    ['<build><finalName>service</finalName></build>', 'service.jar', 'jar'],
+    ['<packaging>pom</packaging><modules><module>web</module></modules>', undefined, 'pom'],
+    [
+      '<packaging>war</packaging><build><finalName>${release.name}</finalName></build>',
+      undefined,
+      'war',
+    ],
+  ])('respects packaging and finalName: %s', async (settings, entryPoint, packaging) => {
+    jest
+      .mocked(fs.readFile)
+      .mockResolvedValueOnce(
+        `<project><artifactId>orders</artifactId><version>1.0</version>${settings}</project>`,
+      );
+
+    const parsed = await parsePomXml('/test/pom.xml');
+
+    expect(parsed.entryPoint).toBe(entryPoint);
+    expect(parsed.packaging).toBe(packaging);
+  });
+
+  it('uses the declared parent version and project coordinates in finalName', async () => {
+    jest.mocked(fs.readFile).mockResolvedValueOnce(`
+      <project>
+        <parent><artifactId>parent</artifactId><version>2.0</version></parent>
+        <artifactId>orders</artifactId><packaging>war</packaging>
+        <properties><maven.compiler.release>8</maven.compiler.release></properties>
+        <build><finalName>\${project.artifactId}-\${project.version}</finalName></build>
+      </project>`);
+
+    await expect(parsePomXml('/test/pom.xml')).resolves.toMatchObject({
+      packaging: 'war',
+      entryPoint: 'orders-2.0.war',
+      languageVersion: '8',
+    });
+  });
+});
+
 describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
   let mockContext: ToolContext;
 
@@ -195,6 +237,8 @@ describe('analyze-repo tool (v4.0.0 - deterministic)', () => {
         expect(result.value.modules?.[0].buildSystems?.[0]?.languageVersion).toBe('17');
         expect(result.value.modules?.[0].ports).toContain(8080);
         expect(result.value.modules?.[0].buildSystems?.[0]?.type).toBe('maven');
+        expect(result.value.modules?.[0].packaging).toBe('jar');
+        expect(result.value.modules?.[0].entryPoint).toBe('test-service-1.0.0.jar');
       }
     });
 
