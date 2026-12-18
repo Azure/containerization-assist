@@ -390,14 +390,8 @@ export const verifyDeployMetadata: ToolMetadata = {
   name: 'verify_deploy',
   displayName: 'Verify Deployment',
   toolReferenceName: 'containerization-verify',
-  modelDescription: `Verifies a Kubernetes deployment is healthy and ready. REQUIRES kubectl to be configured. Use after deploying to confirm the application is running correctly. Checks:
-- Deployment rollout status
-- Pod readiness and health
-- Recent events and errors
-- Service endpoint availability
-
-Includes configurable timeout for waiting on deployment readiness.`,
-  userDescription: 'Verify a Kubernetes deployment is healthy',
+  modelDescription: `Verifies rollout of the current deployment generation and desired replicas. For an optional HTTP check, supply a known application path and declared container port in httpEndpoint. The check uses kubectl port-forward to one pod and does not verify external routing. Without an endpoint, HTTP is reported as not-tested.`,
+  userDescription: 'Verify a Kubernetes rollout and optionally check a pod HTTP endpoint',
   icon: '$(check)',
   canBeReferencedInPrompt: true,
   confirmation: {
