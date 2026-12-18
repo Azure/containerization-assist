@@ -1,0 +1,17 @@
+{
+  "name": "automatic",
+  "kubeconfig": "/absolute/path/to/operator-kubeconfig",
+  "context": "operator-selected-context",
+  "namespace": "ca-conformance",
+  "facts": {
+    "sku": { "status": "UNKNOWN" },
+    "nodeOperatingSystems": { "status": "UNKNOWN" },
+    "noLatestV2": { "status": "UNKNOWN" },
+    "probesV2": { "status": "UNKNOWN" },
+    "podSecurity": { "status": "UNKNOWN" },
+    "defaultRequests": { "status": "UNKNOWN" },
+    "defaultTopology": { "status": "UNKNOWN" }
+  },
+  "effectiveAssignments": { "status": "UNKNOWN" },
+  "imageOperatingSystems": {}
+}
