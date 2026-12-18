@@ -24,7 +24,7 @@ judgment. The artifacts are the YAML files on disk, not chat output.
 | `framework` | optional | From `analyze-repo`. Same. |
 | `ports` | optional | From `analyze-repo`. First port becomes `containerPort` + `Service.targetPort`. |
 | `detectedEnvVars` | optional | From `analyze-repo`. Used to build `ConfigMap` (`config`/`database` types) and `Secret` (`secret` type). |
-| `detectedDatabases` | optional | From `analyze-repo`. If any database is in the managed set (see below), emit a `ServiceAccount` with workload-identity annotations + reference it from the `Deployment`. |
+| `detectedDatabases` | optional | From `analyze-repo`. Use these hints to confirm the application's target endpoints and authentication method. |
 | `trafficLevel` | optional | `high` \| `medium` \| `low`. Affects replica count + HPA. |
 | `criticalityTier` | optional | `tier-1` (mission-critical) \| `tier-2` \| `tier-3`. Same. |
 | `manifestType` | optional | `kubernetes` (default), `helm`, `kustomize`, `aca`. **This skill only handles `kubernetes`.** For `helm` / `kustomize` / `aca`, tell the user it's out of scope and STOP. |
@@ -105,26 +105,20 @@ socket** probe on `containerPort`.
 
 In **development** environment, omit probes entirely (keeps startup simple).
 
-**Managed databases** — workload identity is required for any DB whose
-`dbType` is in:
-
-```
-{ postgres, mysql, mongodb, redis, mssql, cosmosdb }
-```
-
-If `detectedDatabases` includes any of these → emit a `ServiceAccount`
-called `<appName>-sa` with the Azure Workload Identity annotations (see
-Step 2). Use this SA in the `Deployment.spec.template.spec.serviceAccountName`.
-
-If no managed DB is detected → omit the ServiceAccount, the Deployment
-uses the namespace's default SA.
+**AKS workload identity** — a database driver alone tells you neither where
+the database runs nor how the application authenticates. Confirm the target
+endpoint and auth method from app configuration or the user. If workload
+identity is selected, check that the driver or credential library supports
+the token flow, then emit the ServiceAccount and pod wiring in Step 2.
+For other auth methods omit the identity-specific fields and ServiceAccount.
+If the auth method is unknown, ask rather than assuming it.
 
 ### Step 2 — Build each manifest
 
 Always required: **Deployment**, **Service**.
 Conditional: **ConfigMap** (any `config` / `database` env var), **Secret**
 (any `secret` env var — values **must be placeholders**, never real
-secrets), **ServiceAccount** (managed DB detected),
+secrets), **ServiceAccount** (workload identity selected),
 **HorizontalPodAutoscaler** (production AND `trafficLevel ∈ {high, medium}`).
 
 #### Required labels & annotations (on every resource's `metadata`)
@@ -166,12 +160,10 @@ spec:
       labels:
         app.kubernetes.io/name: <appName>
         app.kubernetes.io/managed-by: containerization-assist
-      # If a managed DB is detected, add this annotations block (matches the ServiceAccount + serviceAccountName below).
-      # Otherwise omit the entire `annotations:` key.
-      annotations:
+        # Include this label only when using workload identity.
         azure.workload.identity/use: "true"
     spec:
-      # Include `serviceAccountName` only if a managed DB is detected (matches the workload-identity annotation above).
+      # Include only when using workload identity.
       serviceAccountName: <appName>-sa
       securityContext:
         runAsNonRoot: true
@@ -302,7 +294,7 @@ stringData:
   ...
 ```
 
-#### ServiceAccount *(only if managed DB detected)*
+#### ServiceAccount *(only if workload identity selected)*
 
 ```yaml
 apiVersion: v1
@@ -317,8 +309,13 @@ metadata:
     azure.workload.identity/client-id: "<REPLACE_WITH_USER_ASSIGNED_IDENTITY_CLIENT_ID>"
 ```
 
-Also add the Deployment pod-template annotation:
-`azure.workload.identity/use: "true"`.
+Set `azure.workload.identity/use: "true"` under `spec.template.metadata.labels`
+and reference this ServiceAccount in the pod spec. For AKS federation, confirm
+the cluster has OIDC and workload identity enabled and the identity's federated
+credential matches the cluster issuer, subject `system:serviceaccount:<namespace>:<appName>-sa`
+and audience `api://AzureADTokenExchange`. Confirm the identity has access to
+the target resource. After deployment, test an application transaction against
+that endpoint before reporting that authentication works.
 
 #### HorizontalPodAutoscaler *(only if production AND trafficLevel ∈ {high, medium})*
 
@@ -356,7 +353,7 @@ For each generated YAML, confirm:
 - [ ] Deployment: `runAsNonRoot: true`, `runAsUser` ≥ 1000, no `privileged`, no `hostNetwork`, no `hostPID`
 - [ ] Deployment: resources requests **and** limits both set
 - [ ] No real secret values (only `REPLACE_ME` placeholders) in Secret
-- [ ] If managed DB present: ServiceAccount exists AND Deployment references it AND `azure.workload.identity/use` annotation on pod template
+- [ ] If workload identity selected: the ServiceAccount has the client ID annotation, the Deployment references it in the same namespace, and the pod template has the `azure.workload.identity/use: "true"` label
 - [ ] YAML parses cleanly (no tabs, consistent 2-space indent)
 
 If any check fails, fix the YAML before writing. Never write a manifest
@@ -401,7 +398,7 @@ Use this exact format (succinct — the YAML files are the artifact):
 - **Resources:** requests cpu=<v> mem=<v>, limits cpu=<v> mem=<v>
 - **Probes:** <"liveness + readiness on <path>" or "disabled (development)" or "TCP fallback">
 - **Security context:** runAsNonRoot=true, readOnlyRootFilesystem=true, capabilities dropped
-- **Workload identity:** <"enabled — replace client-id annotation with your User-Assigned Identity ID" or "not required">
+- **Workload identity:** <"manifests configured — verify client ID, federation and resource access" or "not selected">
 
 ### Action required before deploy
 - <list every `REPLACE_ME` value in secret.yaml and the workload identity client-id if SA was emitted>
