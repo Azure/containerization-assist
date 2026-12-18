@@ -20,7 +20,7 @@ spec:
       containers:
         - name: eshop
           image: pilot857/eshop:3bf1454
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }

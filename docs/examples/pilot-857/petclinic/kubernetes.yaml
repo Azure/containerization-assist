@@ -20,7 +20,7 @@ spec:
       containers:
         - name: petclinic
           image: pilot857/petclinic:72f5a82
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Never
           securityContext:
             allowPrivilegeEscalation: false
             capabilities: { drop: [ALL] }
