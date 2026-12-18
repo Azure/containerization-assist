@@ -114,17 +114,6 @@ describe('Docker Client', () => {
       });
     });
 
-    describe('Push Error Handling', () => {
-      it('should contain enhanced progress error handling for pushImage', () => {
-        const clientPath = join(__dirname, '../../../../src/infra/docker/client.ts');
-        const content = readFileSync(clientPath, 'utf-8');
-
-        // Verify enhanced followProgress callback is implemented
-        expect(content).toContain('Docker push followProgress error');
-        expect(content).toContain('Docker push error event (may be intermediate)');
-      });
-    });
-
     describe('Image Operations', () => {
       it('should have getImage operation', () => {
         const clientPath = join(__dirname, '../../../../src/infra/docker/client.ts');

@@ -222,10 +222,12 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
     ): Promise<Result<DockerPushResult>> {
       try {
         const image = docker.getImage(`${repository}:${tag}`);
-        // dockerode's Image.push expects auth config inside the first options object
-        // For local registries without auth, provide an empty authconfig object to avoid X-Registry-Auth header issues
+        // Credential helpers use <token> for identity tokens, not password authentication.
         const stream = await image.push({
-          authconfig: authConfig || {},
+          authconfig:
+            authConfig?.username === '<token>'
+              ? { identitytoken: authConfig.password, serveraddress: authConfig.serveraddress }
+              : authConfig || {},
         });
 
         let digest = '';
@@ -274,25 +276,11 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
             (event: DockerPushEvent) => {
               logger.debug(event, 'Docker push progress');
 
-              // Only treat final error events as failures, not intermediate auth challenges
               if (event.error || event.errorDetail) {
-                logger.debug(
-                  { errorEvent: event },
-                  'Docker push error event (may be intermediate)',
-                );
-
-                // Only set pushError for certain fatal errors, not auth challenges
                 const errorMsg =
                   event.error || (event.errorDetail as { message?: string })?.message || '';
-
-                // Don't treat authentication challenges as fatal errors - they're part of the auth handshake
-                if (
-                  !errorMsg.toLowerCase().includes('unauthorized') &&
-                  !errorMsg.toLowerCase().includes('authentication required')
-                ) {
-                  pushError = new Error(errorMsg || 'Unknown push error');
-                  logger.error({ errorEvent: event }, 'Fatal Docker push error event received');
-                }
+                pushError = new Error(errorMsg || 'Unknown push error');
+                logger.error({ errorEvent: event }, 'Fatal Docker push error event received');
               }
 
               if (event.aux?.Digest) {
@@ -301,20 +289,21 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
               if (event.aux?.Size) {
                 size = event.aux.Size;
               }
+              const summary = event.status?.match(
+                /\bdigest:\s+([a-z0-9_+.-]+:[a-f0-9]+)\s+size:\s+(\d+)/i,
+              );
+              if (summary?.[1]) {
+                digest = summary[1];
+                size = Number(summary[2]);
+              }
             },
           );
         });
 
         if (!digest) {
-          try {
-            const inspectResult = await image.inspect();
-            digest =
-              inspectResult.RepoDigests?.[0]?.split('@')[1] ||
-              `sha256:${inspectResult.Id.replace('sha256:', '')}`;
-          } catch (inspectError) {
-            logger.warn({ error: inspectError }, 'Could not get digest from image inspection');
-            digest = `sha256:${Date.now().toString(16)}${Math.random().toString(16).substring(2)}`;
-          }
+          throw new Error(
+            'Docker push ended without a confirmed registry digest; verify the image in the registry before deploying',
+          );
         }
 
         logger.info({ repository, tag, digest }, 'Image pushed successfully');
