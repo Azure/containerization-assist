@@ -15,7 +15,6 @@ import {
   azureSubscriptionStep,
   azureTenantStep,
   databaseCheckStep,
-  deployStep,
   envVarCheckStep,
   generateDockerfileStep,
   generateGithubWorkflowStep,
@@ -57,6 +56,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       azureTenantStep(),
       azureSubscriptionStep(),
       aksClusterValidationStep(),
+      aksRbacPreDeployCheck(),
       acrValidationStep(),
 
       // Core workflow
@@ -76,12 +76,11 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       {
         heading: 'Prepare the AKS cluster',
         body: [
-          `1. Call **${TOOL_NAME.PREPARE_CLUSTER}** with:`,
+          `1. If either optional probe (get the named namespace, list nodes) was denied or unknown, skip **${TOOL_NAME.PREPARE_CLUSTER}** and report the unavailable inventory/platform information. Otherwise call it with:`,
           '   - `clusterType: "generic"` (assumes existing AKS cluster)',
           '   - `namespace`: the namespace from context above',
           '   - `targetPlatform`: the selected build platform',
-          '2. Retry up to **2 times** on failure.',
-          '3. If kubeconfig is missing, run `az aks get-credentials --resource-group <rg> --name <cluster>` first.',
+          '2. Review this advisory plan. Defer any setup writes (including its ServiceAccount) to the checked apply set below. Never infer a missing namespace from a probe error.',
         ].join('\n'),
       },
       {
@@ -109,24 +108,30 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
         ].join('\n'),
       },
 
-      // Pre-deploy RBAC check (only when Azure RBAC detected)
-      aksRbacPreDeployCheck(),
-
       {
         heading: 'Validate the rendered deployment artifacts',
-        body: `For existing or newly written files, render Helm/Kustomize first. Call **${TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS}** with the final YAML, target namespace, observed SKU (or unknown), and known effective assignment facts. Do not infer assignments from SKU. Resolve failures and organizational blocks, review expected mutations and unknowns, then re-render and recheck any edits before applying the same artifacts. Static findings do not establish live admission or readiness.`,
+        body: `For existing or newly written files, render Helm/Kustomize first. Include selected preparation manifests in the final apply set; handle the target Namespace separately. Call **${TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS}** with the final YAML, workspacePath set to the confirmed repository root for project policy discovery, target namespace, observed SKU (or unknown), and known effective assignment facts. Do not infer assignments from SKU. Resolve evaluation failures and organizational blocks, review target failures, expected mutations and unknowns, and resolve failures before apply. Re-render and recheck any edits before applying the same artifacts. Static findings do not establish live admission or readiness.`,
       },
 
-      deployStep('AKS'),
+      {
+        heading: 'Deploy to AKS',
+        body: [
+          '1. Inventory the final apply set, including selected preparation manifests. Exclude Namespace documents for the target; handle namespace creation separately. Split multi-document files as needed. Stop for explicit approval and separate permission checks for anything cluster-scoped or outside the target namespace.',
+          '2. Before any write, repeat the effective-access checks for each actual API resource and operation in this set (including serviceaccounts, secrets, horizontalpodautoscalers.autoscaling and persistentvolumeclaims when present). For client-side apply, check get on the named object, then create on the resource for NotFound or patch on the named object for an existing object. A denied/unknown lookup is not NotFound. Recheck if the plan or object state changes.',
+          '3. Include the planned verification reads (named deployments.apps and services, list pods/events, watch for a rollout if used). For diagnostics, check get pods with --subresource=log only when logs are needed; report unavailable optional diagnostics separately. Halt on denied or unknown required access.',
+          '4. Reuse an existing namespace without writing it. Only for a confirmed missing namespace with authorized creation, run `kubectl create namespace <namespace>`; on AlreadyExists reuse it. Apply only the checked objects with `kubectl apply -n <namespace> -f <reviewed-file>`.',
+        ].join('\n'),
+      },
       verifyStep([
         '3. Report the external IP / ingress endpoint if a LoadBalancer or Ingress is configured.',
+        '4. Regardless of the diagnostic outcome, confirm the deployed workload pulls the intended image. Inspect its Pod image reference, image ID, and pull events in the target namespace. Report cached images or missing pull evidence as unverified registry access. A denial for the intended image needs remediation; a diagnostic result alone does not establish one.',
       ]),
       generateGithubWorkflowStep(registry, args.clusterName, args.resourceGroup),
     ],
     [
       ...sharedRules,
       '- For ACR authentication issues, guide the user through `az acr login` before retrying.',
-      '- If the RBAC pre-deploy check (`Verify effective access`) halts the workflow, follow its embedded instructions: emit the missing-roles diagnostic, wait for the user to grant the roles, and poll until access propagates. Do **NOT** proceed to deploy or verify until probes pass.',
+      '- If a required effective-access probe fails, resolve the reported operation and scope and recheck before proceeding.',
       "- Do **NOT** suggest `az aks command invoke` as an RBAC bypass when `isAzureRbac` is true — it authenticates as the caller's identity and hits the same `Forbidden` responses.",
       '- Do **NOT** suggest `--admin` kubeconfig when `localAccountsDisabled` is true — it will be rejected by AKS.',
       '- If using `vscode_askQuestions` for pickers, always include a free-text input option so the user can type a value manually.',
