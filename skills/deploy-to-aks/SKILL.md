@@ -70,15 +70,7 @@ Run the steps strictly in order. **Retry each step up to 2 times** before haltin
 2. Picker (default = the input `registry` matched by `loginServer`, or first ACR; free-text fallback).
 3. Normalize so you retain **both** `<acrName>` and `<loginServer>`.
 4. Validate: `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer, roleAssignmentMode:roleAssignmentMode}" -o json`.
-5. **Validate AKS→ACR pull authorization:**
-   - `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`.
-   - Distinguish DNS, firewall, and caller diagnostic permissions from a confirmed pull authorization denial. Do not change roles on an inconclusive result.
-   - For a confirmed authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:
-     - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.
-     - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.
-     - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.
-   - If pull access was denied, stop until the administrator corrects access and the check is repeated.
-6. Report the diagnostic outcome. A successful registry check does not prove access to a particular repository: confirm the deployed workload pulls the intended image.
+5. Record the registry permission mode for pull troubleshooting. Defer any optional cluster diagnostic until after Step 11 verifies effective access.
 
 ### Step 5 — Analyze the repository
 
@@ -165,6 +157,15 @@ Run for every AKS cluster, including Standard with Kubernetes RBAC.
 - **Case B — `canSelfRemediate === false`:** present the same summary + roles, but tell the user to ask an **Owner**, **User Access Administrator**, or **Role Based Access Control Administrator** to run the same `az role assignment create` commands. Include hand-off identifiers (`callerPrincipalId`, `userType`, `clusterScope`, `namespaceScope`). Do **NOT** attempt the role assignment yourself.
 - Append "Note: AKS Automatic disables local accounts; `--admin` kubeconfig is unavailable." when `localAccountsDisabled` or `isAutomatic` is true.
 
+**Optional registry diagnostic — skip by default.** It creates, attaches to, and deletes a temporary Pod in `default` with host networking and hostPath mounts. Approval to deploy to the target namespace does not authorize this diagnostic.
+
+- Only if the user requests the diagnostic, explain these writes and obtain explicit approval for this cluster and `default`. Use the verified cluster and deploying identity to run `kubectl auth can-i <verb> pods -n default` for create, get, list, watch, and delete. Also check get and create on pods/attach (`--subresource=attach`) and get on pods/log (`--subresource=log`) in `default`.
+- Only with approval and all permissions confirmed, run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`. Otherwise report **not run** and continue in the target namespace; do not request broader grants. If admission rejects the diagnostic Pod, report the reason and continue without retrying it.
+- Distinguish DNS, firewall, and caller diagnostic permissions from a confirmed pull authorization denial. Do not change roles on an inconclusive result. For a confirmed authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:
+  - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.
+  - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.
+  - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.
+
 ### Step 12 — Prepare the cluster
 
 1. If either optional probe (get the named namespace, list nodes) was denied or unknown, skip **`prepare-cluster`** and report the unavailable inventory/platform information. Otherwise call it with:
@@ -217,6 +218,7 @@ The generate-k8s-manifests skill already produces these for `environment == prod
 1. Call the **`verify-deploy`** tool with `<namespace>` to check pod status, readiness, and events.
 2. On failure: inspect pod logs and events, fix the underlying issue (re-run an earlier step if needed), redeploy. Retry up to 2 times.
 3. If a `Service` of type `LoadBalancer` or an `Ingress` is configured, report the external IP / hostname to the user.
+4. Regardless of the diagnostic outcome, confirm the deployed workload pulls the intended image. Inspect its Pod image reference, image ID, and pull events in the target namespace. Report cached images or missing pull evidence as unverified registry access. A denial for the intended image needs remediation; a diagnostic result alone does not establish one.
 
 ## Tool / skill catalog used by this loop
 

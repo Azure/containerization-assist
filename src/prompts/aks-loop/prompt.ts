@@ -124,6 +124,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       },
       verifyStep([
         '3. Report the external IP / ingress endpoint if a LoadBalancer or Ingress is configured.',
+        '4. Regardless of the diagnostic outcome, confirm the deployed workload pulls the intended image. Inspect its Pod image reference, image ID, and pull events in the target namespace. Report cached images or missing pull evidence as unverified registry access. A denial for the intended image needs remediation; a diagnostic result alone does not establish one.',
       ]),
       generateGithubWorkflowStep(registry, args.clusterName, args.resourceGroup),
     ],
