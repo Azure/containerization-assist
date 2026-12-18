@@ -5,9 +5,11 @@
  */
 
 import Docker, { DockerOptions } from 'dockerode';
+import { Readable } from 'node:stream';
 import type { Logger } from 'pino';
 import { Success, Failure, type Result } from '@/types';
 import { extractDockerErrorGuidance } from './errors';
+import type { DockerAuthConfig } from './credential-helpers';
 import { autoDetectDockerSocket, dockerHostToOptions } from './socket-validation';
 
 /**
@@ -102,7 +104,7 @@ export interface DockerClient {
   pushImage: (
     repository: string,
     tag: string,
-    authConfig?: { username: string; password: string; serveraddress: string },
+    authConfig?: DockerAuthConfig,
   ) => Promise<Result<DockerPushResult>>;
 
   /**
@@ -218,17 +220,11 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
     async pushImage(
       repository: string,
       tag: string,
-      authConfig?: { username: string; password: string; serveraddress: string },
+      authConfig?: DockerAuthConfig,
     ): Promise<Result<DockerPushResult>> {
       try {
         const image = docker.getImage(`${repository}:${tag}`);
-        // Credential helpers use <token> for identity tokens, not password authentication.
-        const stream = await image.push({
-          authconfig:
-            authConfig?.username === '<token>'
-              ? { identitytoken: authConfig.password, serveraddress: authConfig.serveraddress }
-              : authConfig || {},
-        });
+        const stream = await image.push({ authconfig: authConfig ?? {} });
 
         let digest = '';
         let size: number | undefined;
@@ -269,6 +265,9 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
               } else if (pushError) {
                 // Reject if we encountered an error event during the push
                 reject(pushError);
+              } else if (stream instanceof Readable && !stream.readableEnded) {
+                // docker-modem also calls onFinished(null) on close without end.
+                reject(new Error('Docker push stream closed before completion'));
               } else {
                 resolve();
               }
@@ -301,9 +300,13 @@ function createBaseDockerClient(docker: Docker, logger: Logger): DockerClient {
         });
 
         if (!digest) {
-          throw new Error(
-            'Docker push ended without a confirmed registry digest; verify the image in the registry before deploying',
-          );
+          const target = `${repository}:${tag}`;
+          const message = `Docker completed the push stream for ${target} without a manifest digest; publication is unconfirmed.`;
+          return Failure(message, {
+            message,
+            resolution: `Compare the registry manifest digest for ${target} with the intended manifest digest before deploying. An existing tag alone does not confirm this push.`,
+            details: { publication: 'unconfirmed', repository, tag },
+          });
         }
 
         logger.info({ repository, tag, digest }, 'Image pushed successfully');

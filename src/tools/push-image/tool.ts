@@ -8,7 +8,7 @@
  */
 
 import { createDockerClient, type DockerClient } from '@/infra/docker/client';
-import { getRegistryCredentials } from '@/infra/docker/credential-helpers';
+import { getRegistryCredentials, type DockerAuthConfig } from '@/infra/docker/credential-helpers';
 import { getToolLogger } from '@/lib/tool-helpers';
 import { parseImageName } from '@/lib/validation-helpers';
 import { Success, Failure, type Result } from '@/types';
@@ -112,7 +112,7 @@ async function handlePushImage(
     }
 
     // Build auth config - try credential helpers first, then manual credentials
-    let authConfig: { username: string; password: string; serveraddress: string } | undefined;
+    let authConfig: DockerAuthConfig | undefined;
 
     // Try Docker credential helpers first (only if registry is provided)
     if (input.registry) {
@@ -210,6 +210,7 @@ async function handlePushImage(
 
     const pushResult = await dockerClient.pushImage(repository, tag, authConfig);
     if (!pushResult.ok) {
+      if (pushResult.guidance?.details?.publication === 'unconfirmed') return pushResult;
       // Use the guidance from the Docker client if available
       return Failure(`Failed to push image: ${pushResult.error}`, pushResult.guidance);
     }

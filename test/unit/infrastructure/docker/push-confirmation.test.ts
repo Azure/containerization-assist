@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import Docker from 'dockerode';
+import { PassThrough, Readable } from 'node:stream';
 import pino from 'pino';
 import { createDockerClient } from '@/infra/docker/client';
 
@@ -7,6 +8,7 @@ jest.unmock('@/infra/docker/client');
 jest.mock('dockerode');
 
 interface PushEvent {
+  id?: string;
   status?: string;
   error?: string;
   errorDetail?: { message: string };
@@ -27,25 +29,27 @@ function client() {
 beforeEach(() => {
   events = [];
   completionError = null;
-  push.mockReset().mockResolvedValue({});
+  push.mockReset().mockImplementation(async () =>
+    Readable.from(
+      (async function* () {
+        // Docker writes CRLF-delimited JSON; network chunks need not align with records.
+        const body = events.map((event) => JSON.stringify(event) + '\r\n').join('');
+        yield Buffer.from(body.slice(0, 7));
+        yield Buffer.from(body.slice(7));
+        if (completionError) throw completionError;
+      })(),
+    ),
+  );
   inspect.mockReset().mockResolvedValue({
     Id: 'sha256:local-image',
     RepoDigests: ['registry.example/app@sha256:old-digest'],
   });
+  const RealDocker = jest.requireActual<typeof Docker>('dockerode');
   jest.mocked(Docker).mockImplementation(
     () =>
       ({
         getImage,
-        modem: {
-          followProgress(
-            _stream: unknown,
-            done: (error: Error | null) => void,
-            progress: (event: PushEvent) => void,
-          ) {
-            events.forEach(progress);
-            done(completionError);
-          },
-        },
+        modem: new RealDocker({ socketPath: '/test/docker.sock' }).modem,
       }) as unknown as Docker,
   );
 });
@@ -53,7 +57,11 @@ beforeEach(() => {
 describe('registry push confirmation', () => {
   it('preserves password authentication and returns the server auxiliary digest', async () => {
     events = [{ aux: { Digest: digest, Size: 856 } }];
-    const auth = { username: 'user', password: 'test-password', serveraddress: 'registry.example' };
+    const auth = {
+      username: '<token>',
+      password: 'test-password',
+      serveraddress: 'registry.example',
+    };
 
     const result = await client().pushImage('registry.example/app', 'v1', auth);
 
@@ -66,8 +74,7 @@ describe('registry push confirmation', () => {
     events = [{ aux: { Digest: digest } }];
 
     const result = await client().pushImage('registry.example/app', 'v1', {
-      username: '<token>',
-      password: 'test-identity-token',
+      identitytoken: 'test-identity-token',
       serveraddress: 'https://registry.example',
     });
 
@@ -102,9 +109,23 @@ describe('registry push confirmation', () => {
   });
 
   it('does not use a local digest as proof of publication when the stream has none', async () => {
+    events = [
+      { status: 'The push refers to repository [registry.example/app]' },
+      { id: '36a91d2e7fb1', status: 'Layer already exists' },
+      { id: 'bea81c037472', status: 'Pushed' },
+    ];
     const result = await client().pushImage('registry.example/app', 'v1');
 
-    expect(result.ok).toBe(false);
+    expect(result).toMatchObject({
+      ok: false,
+      guidance: {
+        details: {
+          publication: 'unconfirmed',
+          repository: 'registry.example/app',
+          tag: 'v1',
+        },
+      },
+    });
     expect(inspect).not.toHaveBeenCalled();
   });
 
@@ -116,5 +137,18 @@ describe('registry push confirmation', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error).toContain('connection reset');
+  });
+
+  it('rejects a premature close without an error event after receiving a digest', async () => {
+    const stream = new PassThrough();
+    push.mockResolvedValueOnce(stream);
+    const result = client().pushImage('registry.example/app', 'v1');
+    stream.write(JSON.stringify({ aux: { Digest: digest } }) + '\r\n');
+    setImmediate(() => stream.destroy());
+
+    expect(await result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('closed before completion'),
+    });
   });
 });
