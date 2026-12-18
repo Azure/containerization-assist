@@ -282,7 +282,7 @@ export function aksRbacPreDeployCheck(): Step {
  * Pre-flight step: ACR selection and validation.
  *
  * Lists registries in the subscription, presents a picker, validates
- * the registry exists and the AKS cluster can pull from it.
+ * the registry exists and offers an optional cluster diagnostic.
  */
 export function acrValidationStep(): Step {
   return {
@@ -302,15 +302,14 @@ export function acrValidationStep(): Step {
       '3. **Validate** the selected ACR exists:',
       '   - Run `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer, roleAssignmentMode:roleAssignmentMode}" -o json`',
       '   - If the command fails, inform the user and re-prompt.',
-      '4. **Validate AKS→ACR pull authorization**:',
-      '   - Run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`',
+      '4. **Optional registry diagnostic — skip by default.** It creates, attaches to, and deletes a temporary Pod in `default` with host networking and hostPath mounts. Approval to deploy to the target namespace does not authorize this diagnostic.',
+      '   - Only if the user requests the diagnostic, explain these writes and obtain explicit approval for this cluster and `default`. After effective-access preflight, use the same cluster and deploying identity to run `kubectl auth can-i <verb> pods -n default` for create, get, list, watch, and delete. Also check get and create on pods/attach (`--subresource=attach`) and get on pods/log (`--subresource=log`) in `default`.',
+      '   - Only with approval and all permissions confirmed, run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`. Otherwise report **not run** and continue in the target namespace; do not request broader grants. If admission rejects the diagnostic Pod, report the reason and continue without retrying it.',
       '   - If the diagnostic fails, distinguish DNS, firewall, and caller diagnostic permissions from an image pull authorization denial. Do not change roles on an inconclusive result.',
       '   - For a confirmed pull authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:',
       '     - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.',
       '     - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.',
       '     - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.',
-      '   - If pull access was denied, stop until the administrator corrects access and the check is repeated.',
-      '5. Report the diagnostic outcome. A successful registry check does not prove access to a particular repository: confirm the deployed workload pulls the intended image.',
     ].join('\n'),
   };
 }
