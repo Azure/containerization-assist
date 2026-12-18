@@ -56,6 +56,7 @@ const moduleInfo = z.object({
     ),
   ports: z.array(z.number()).optional(),
   entryPoint: z.string().optional(),
+  packaging: z.string().optional().describe('Build artifact packaging, such as jar, war or pom.'),
 });
 export type ModuleInfo = z.infer<typeof moduleInfo>;
 

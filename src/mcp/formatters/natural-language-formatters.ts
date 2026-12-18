@@ -497,6 +497,7 @@ export function formatAnalyzeRepoNarrative(
           parts.push(`     Build System: ${bs.type}${version}`);
         });
       }
+      if (module.packaging) parts.push(`     Packaging: ${module.packaging}`);
       if (module.entryPoint) {
         parts.push(`     Entry Point: ${module.entryPoint}`);
       }

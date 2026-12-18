@@ -130,6 +130,8 @@ function formatAnalyzeRepoResultProse(
         if (m.buildSystems && m.buildSystems.length > 0) {
           parts.push(`Build: ${m.buildSystems.map((b) => b.type).join(', ')}`);
         }
+        if (m.packaging) parts.push(`Packaging: ${m.packaging}`);
+        if (m.entryPoint) parts.push(`Entry Point: ${m.entryPoint}`);
         return parts.join(' | ');
       })
       .join('\n');
@@ -188,6 +190,9 @@ function formatGenerateDockerfileResultProse(
   const sections: string[] = [];
 
   sections.push(formatSection('Dockerfile Plan Summary', result.summary));
+  if (result.nextAction?.instruction) {
+    sections.push(formatSection('Action', result.nextAction.instruction));
+  }
 
   // Build strategy
   if (result.recommendations?.buildStrategy) {
