@@ -118,6 +118,11 @@ class Conformance(unittest.TestCase):
         self.assertEqual(inputs[0]['target'], {'namespace': 'ca-conformance', 'sku': 'unknown'})
         self.assertEqual(inputs[4]['target']['sku'], 'Standard')
         self.assertEqual(inputs[4]['target']['noLatestV2'], {'mode': 'off'})
+        markdown = (self.root / 'out/results.md').read_text()
+        header, _, rows = markdown.partition('| --- | --- | --- | --- | --- | --- |\n')
+        self.assertIn('| Target | Case |', header)
+        self.assertEqual(len(rows.split('\n\n', 1)[0].splitlines()), 8)
+        self.assertIn('| standard |', rows.split('\n\n', 1)[0])
 
     def test_exact_context_namespace_and_private_sdk_config(self):
         config = {'contexts': [{'name': self.target['context'], 'context': {'cluster': 'expected'}}],
@@ -215,6 +220,91 @@ class Conformance(unittest.TestCase):
         self.assertEqual(e.comparison('DENY', 'QUOTA_ERROR'), e.UNKNOWN)
         self.assertEqual(e.comparison('DENY', 'DENIED_OTHER_POLICY'), 'OTHER_POLICY_REQUIRES_REVIEW')
 
+    def test_access_checks_query_subresource_and_cleanup_verbs(self):
+        calls = []
+        k = e.Cluster(self.target, True)
+
+        def fake(*args, **kwargs):
+            calls.append(args)
+            if '--subresource=portforward' in args:
+                return {'code': 1, 'stdout': 'no\n', 'stderr': ''}
+            return {'code': 0, 'stdout': 'yes\n', 'stderr': ''}
+
+        with patch.object(e, 'run', fake):
+            access = e.collect(k)['callerAccess']
+        self.assertTrue(any(c[-3:] == ('create', 'pods', '--subresource=portforward') for c in calls))
+        self.assertEqual(access['create pods/portforward']['value'], 'no')
+        for resource in ('pods', 'deployments.apps'):
+            for verb in ('get', 'list', 'watch'):
+                self.assertIn(f'{verb} {resource}', access)
+
+    def test_mixed_gatekeeper_reasons_in_either_order_require_review(self):
+        tag = TAG[len(GATEKEEPER):]
+        other = '[registry] unapproved registry'
+        for reasons in ((tag, other), (other, tag)):
+            denied = response(error=GATEKEEPER + '\n'.join(reasons))
+            record = {'prediction': 'DENY'}
+            e.admission(lambda *args, **kwargs: denied, 'disallowed-tag', self.requests['disallowed-tag'], record)
+            for stage in ('dryRun', 'actual'):
+                self.assertEqual(record[stage]['decision'], 'DENIED_MIXED_POLICIES')
+                self.assertEqual(record[stage]['comparison'], 'OTHER_POLICY_REQUIRES_REVIEW')
+                self.assertEqual(record[stage]['gatekeeperReasons'],
+                                 [{'text': r, 'expected': r == tag} for r in reasons])
+
+    def test_unconfirmed_dry_run_gate_never_creates_pod(self):
+        request = self.requests['disallowed-tag']
+        ungated = copy.deepcopy(request)
+        del ungated['spec']['schedulingGates']
+        for dry in (response(ungated), response(), response([]), response(error='unexpected EOF')):
+            with self.subTest(dry=dry), patch.object(e, 'run', return_value=dry) as run:
+                record = {'prediction': 'DENY'}
+                self.assertIsNone(e.admission(e.Cluster(self.target, True), 'disallowed-tag', request, record))
+                run.assert_called_once()
+                self.assertIn('--dry-run=server', run.call_args.args)
+                self.assertEqual(record['actual']['decision'], e.NOT_TESTED)
+                self.assertNotIn('cleanup', record)
+
+    def test_gate_lost_only_on_actual_create_records_failure_and_retains_cleanup_uid(self):
+        def verify_runtime(k, ca, request, created, endpoints, report):
+            report['status'] = 'VERIFIED'
+
+        for lose_gate in (False, True):
+            deleted = []
+
+            def kubectl(*args, data=None, **kwargs):
+                if 'create' in args:
+                    obj = copy.deepcopy(data)
+                    obj['metadata']['uid'] = 'uid-' + obj['metadata']['name']
+                    if lose_gate and '--dry-run=server' not in args and obj['metadata']['name'].endswith('-disallowed-tag'):
+                        obj['spec']['schedulingGates'] = []
+                    return response(obj)
+                if '--raw' in args:
+                    deleted.append(data['preconditions']['uid'])
+                return response({})
+
+            out = self.root / str(lose_gate)
+            with self.subTest(lose_gate=lose_gate), patch.object(e.Cluster, 'pin', return_value={}), \
+                    patch.object(e, 'collect', return_value={}), patch.object(e, 'run', kubectl), \
+                    patch.object(e.CA, 'call', return_value={'ok': True, 'value': {
+                        'validator': True, 'verifier': True, 'findings': []}}), patch.object(e, 'runtime', verify_runtime):
+                self.assertEqual(e.main(self.args('--live', '--ca-revision', 'mock', '--out', str(out))), int(lose_gate))
+            case = json.loads((out / 'report.json').read_text())['targets'][0]['cases']['disallowed-tag']
+            self.assertEqual('safetyError' in case['actual'], lose_gate)
+            self.assertEqual(case['cleanup']['status'], 'DELETED')
+            self.assertIn(case['actual']['object']['value']['metadata']['uid'], deleted)
+
+    def test_ambiguous_create_records_exact_manual_cleanup_target(self):
+        request = self.requests['runtime-control']
+        for final in (response(error='unexpected EOF'), {'code': None, 'stdout': '', 'stderr': 'timeout'}, response()):
+            record = {'prediction': 'NO_KNOWN_DENIAL'}
+            with patch.object(e, 'run', side_effect=[response(request), final]) as run:
+                self.assertIsNone(e.admission(e.Cluster(self.target, True), 'runtime-control', request, record))
+                self.assertEqual(run.call_count, 2)
+            cleanup = record['cleanup']
+            self.assertEqual((cleanup['status'], cleanup['kind'], cleanup['namespace'], cleanup['name']),
+                             (e.UNKNOWN, 'Deployment', 'ca-conformance', request['metadata']['name']))
+        self.assertEqual(e.decision('control', response(error='Error from server (AlreadyExists): name exists')), 'NAME_COLLISION')
+
     def test_dry_run_and_actual_results_and_mutations_are_independent(self):
         request = self.requests['control']
         mutated = copy.deepcopy(request)
@@ -309,6 +399,7 @@ class Conformance(unittest.TestCase):
                 self.assertEqual(report['status'], 'VERIFIED' if variant == 'valid' else e.UNKNOWN if variant == 'unknown-pods' else 'NOT_VERIFIED')
                 self.assertEqual(report['persistence'], e.NOT_TESTED)
                 if variant == 'valid':
+                    self.assertEqual(report['httpPodUid'], e.UNKNOWN)
                     self.assertEqual(report['revision'], '2')
                     self.assertEqual(report['imageDigests'][0]['imageID'], 'containerd://sha256:' + 'a' * 64)
 

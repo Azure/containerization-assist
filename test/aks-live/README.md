@@ -166,9 +166,12 @@ The flag authorizes these operations on those targets only:
 
 1. Namespace-scoped access/metadata reads and server dry-run requests.
 2. Creation of three unique, scheduling-gated Pods: control, disallowed tag, missing probes.
-   Their exact requests are validated before submission. The gate prevents even an admitted
-   negative image from being pulled or run. The two negatives intentionally submit the
-   identified policy defects, even when CA predicts denial.
+   Their exact requests are validated before submission. A Pod dry-run with an unknown
+   outcome, or a successful dry-run without the requested gate in its response, skips the
+   real create. A policy denial still gets an independent actual admission check. The gate
+   prevents scheduling only while it is present: dry-run and actual mutation can differ.
+   If the actual create returns an ungated Pod, the run fails and attempts UID-checked
+   cleanup; it cannot guarantee the Pod did not start.
 3. Creation of one uniquely named control Deployment without the scheduling gate, followed
    by CA rollout and HTTP checks via a loopback-only Pod port-forward. This can consume
    billable cluster capacity. The Deployment also has separate dry-run/admission evidence.
@@ -176,15 +179,17 @@ The flag authorizes these operations on those targets only:
    `DeleteOptions.preconditions.uid`. No apply/update, namespace cleanup, broad selectors,
    force deletion, or safeguard changes are used. A name collision is an error, never an update.
 
-Needed workload permissions are create/delete Pods and Deployments, read Deployments,
-list ReplicaSets/Pods, and create `pods/portforward` for HTTP. Namespace/quotas/LimitRanges,
+Needed workload permissions are create/delete and get/list/watch on Pods and Deployments
+(cleanup waits can require all three read verbs), list on ReplicaSets, and create on the
+`pods/portforward` subresource for HTTP. Namespace/quotas/LimitRanges,
 events and authorization introspection are optional observations; denied observations
 remain unknown. Missing workload permissions are reported by the actual operation and
 are never credited as policy rejection. Scope permissions to the selected namespace.
 
 Successful creates are cleaned up in `finally`, including failed runtime verification.
 Delete acknowledgement and deletion completion are recorded separately. A timed-out
-create or malformed response has unknown ownership: the harness records the exact request
+create, lost response (including a nonzero kubectl exit), or malformed success has unknown
+ownership: the harness records the exact request
 name for manual inspection and does not risk deleting another caller's object. Likewise,
 SIGKILL or machine loss requires operator inspection of the saved run names. Review
 `cleanup` entries rather than assuming a failed run left no resources.
@@ -206,7 +211,7 @@ and target facts. The harness does not silently repair a failed case.
 | --- | --- |
 | CA prediction | Raw supplied-tool findings. Negative rows compare their specific rule IDs; control rows summarize admission findings. Runtime prerequisites do not count as policy denial. |
 | Server dry-run | Returned object, stdout/stderr, decision and request-to-response changes. Does not prove actual creation or scheduling. |
-| Actual admission | Independent create response/errors/mutations. Only the matching Gatekeeper rejection reason credits the tested rule. Unrelated policy, quota, caller access and transport errors remain separate. |
+| Actual admission | Independent create response/errors/mutations when attempted. All reported Gatekeeper constraint reasons are retained; mixed expected and unrelated reasons require review regardless of order. Unrelated policy, quota, caller access and transport errors remain separate. |
 | Runtime | Supplied CA verifier's rollout/HTTP result, Deployment UID/revision, current owned ReplicaSets/Pods and actual image IDs. Missing evidence cannot pass. |
 | HTTP | Actual 2xx status via a Pod port-forward for each supplied path. No ingress, Service routing, body assertion or application transaction is implied. |
 | Persistence / workload identity | Always `NOT_TESTED` in this lane. EmptyDir and `automountServiceAccountToken: false` do not exercise either. |
@@ -221,6 +226,9 @@ The runtime verifier must report readiness, the same revision, and HTTP 2xx. The
 requires current Pods owned through the created Deployment's current-revision ReplicaSet,
 the intended image reference and a recorded SHA-256 image ID. A multi-platform manifest digest
 can differ from the selected platform's running image digest; both references are retained.
+The referenced verifier port-forwards to `deployment/<name>` and does not report the selected
+Pod UID. `httpPodUid` stays `UNKNOWN`: the image IDs are a separate observation of current
+Pods, not proof that a particular Pod or digest served the request.
 Do not equate admission success with image pull, scheduling, startup, or application success.
 
 Exit codes: `0` means offline tool calls completed, or the live checked comparisons/runtime/

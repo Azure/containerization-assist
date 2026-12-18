@@ -15,6 +15,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 LABEL = 'containerization-assist/run'
+ADMISSION_GATE = {'name': 'containerization-assist/admission-only'}
 CASES = ('control', 'disallowed-tag', 'missing-probes')
 FACTS = ('sku', 'nodeOperatingSystems', 'noLatestV2', 'probesV2',
          'podSecurity', 'defaultRequests', 'defaultTopology')
@@ -164,11 +165,13 @@ def collect(k):
     }.items():
         facts[key] = evidence(k(*args))
     facts['callerAccess'] = {}
-    for verb, resource in (('create', 'pods'), ('delete', 'pods'), ('create', 'deployments.apps'),
-                           ('delete', 'deployments.apps'), ('get', 'deployments.apps'),
-                           ('list', 'replicasets.apps'), ('list', 'pods'), ('list', 'events'),
-                           ('create', 'pods/portforward')):
-        response = k('auth', 'can-i', verb, resource)
+    permissions = [(verb, resource) for resource in ('pods', 'deployments.apps')
+                   for verb in ('create', 'delete', 'get', 'list', 'watch')]
+    permissions.extend([('list', 'replicasets.apps'), ('list', 'events'), ('create', 'pods/portforward')])
+    for verb, resource in permissions:
+        resource_type, _, subresource = resource.partition('/')
+        flags = [f'--subresource={subresource}'] if subresource else []
+        response = k('auth', 'can-i', verb, resource_type, *flags)
         answer = response['stdout'].strip()
         facts['callerAccess'][f'{verb} {resource}'] = {
             'value': answer if answer in ('yes', 'no') and response['code'] in (0, 1) else UNKNOWN,
@@ -193,7 +196,7 @@ def fixtures(template, namespace, name, image, disallowed_image):
     if not container.get('readinessProbe') or not container.get('livenessProbe'):
         raise ValueError('Control must contain readiness and liveness probes')
     container['image'] = image
-    base['spec']['schedulingGates'] = [{'name': 'containerization-assist/admission-only'}]
+    base['spec']['schedulingGates'] = [ADMISSION_GATE]
     requests = {}
     for case in CASES:
         request = copy.deepcopy(base)
@@ -237,20 +240,42 @@ def prediction(result, case='control'):
     return 'NO_KNOWN_DENIAL'
 
 
+def gatekeeper_reasons(case, stderr):
+    denial = re.search(r'admission webhook "validation\.gatekeeper\.sh" denied the request:[ \t]*', stderr, re.I)
+    if not denial:
+        return []
+    reasons = []
+    for line in stderr[denial.end():].strip().splitlines():
+        text = line.strip()
+        if not text:
+            continue
+        if reasons and not text.startswith('['):
+            break  # Only bracketed constraint messages continue the denial on subsequent lines.
+        message = re.sub(r'^\[[^\]]+\]\s*', '', text)
+        expected = case in REASONS and bool(re.match(REASONS[case], message, re.I))
+        reasons.append({'text': text, 'expected': expected})
+    return reasons
+
+
 def decision(case, response):
     if response['code'] == 0:
         return 'ADMITTED'
     stderr = response['stderr']
-    reason = REASONS.get(case)
-    if reason and re.search(r'admission webhook "validation\.gatekeeper\.sh" denied the request:\s*'
-                            r'(?:\[[^\]\n]+\][ \t]+)?' + reason, stderr, re.I):
-        return 'DENIED_EXPECTED_POLICY'
+    reasons = gatekeeper_reasons(case, stderr)
+    if reasons:
+        if all(r['expected'] for r in reasons):
+            return 'DENIED_EXPECTED_POLICY'
+        if any(r['expected'] for r in reasons):
+            return 'DENIED_MIXED_POLICIES'
+        return 'DENIED_OTHER_POLICY'
     if re.search(r'exceeded quota|failed quota|must specify .+limit', stderr, re.I):
         return 'QUOTA_ERROR'
     if re.search(r'admission webhook .* denied the request:|violates PodSecurity', stderr, re.I):
         return 'DENIED_OTHER_POLICY'
     if re.search(r'cannot (?:create|get|list|delete)|Unauthorized|must be logged in', stderr, re.I):
         return 'ACCESS_ERROR'
+    if '(AlreadyExists)' in stderr:
+        return 'NAME_COLLISION'
     return 'UNKNOWN_ERROR'
 
 
@@ -275,9 +300,9 @@ def changes(before, after, path=''):
 
 
 def comparison(predicted, observed):
-    if predicted == UNKNOWN or observed in ('ACCESS_ERROR', 'QUOTA_ERROR', 'UNKNOWN_ERROR', NOT_TESTED):
+    if predicted == UNKNOWN or observed in ('ACCESS_ERROR', 'QUOTA_ERROR', 'UNKNOWN_ERROR', 'NAME_COLLISION', NOT_TESTED):
         return UNKNOWN
-    if observed == 'DENIED_OTHER_POLICY':
+    if observed in ('DENIED_OTHER_POLICY', 'DENIED_MIXED_POLICIES'):
         return 'OTHER_POLICY_REQUIRES_REVIEW'
     if (predicted == 'DENY') == (observed == 'DENIED_EXPECTED_POLICY'):
         return 'CONSISTENT_WITH_CHECKED_RULES'
@@ -286,16 +311,23 @@ def comparison(predicted, observed):
 
 def owned(request, returned):
     meta = returned.get('metadata', {})
-    return (returned.get('kind') == request['kind'] and
+    return (isinstance(meta, dict) and returned.get('kind') == request['kind'] and
             meta.get('name') == request['metadata']['name'] and
             meta.get('namespace') == request['metadata']['namespace'] and
+            isinstance(meta.get('labels'), dict) and
             meta.get('labels', {}).get(LABEL) == request['metadata']['labels'][LABEL] and
             bool(meta.get('uid')))
 
 
+def unknown_cleanup(request):
+    meta = request['metadata']
+    return {'status': UNKNOWN, 'kind': request['kind'], 'namespace': meta['namespace'], 'name': meta['name'],
+            'reason': 'No confirmed creation UID; inspect the exact run name'}
+
+
 def cleanup(k, request, returned):
     if not owned(request, returned):
-        return {'status': UNKNOWN, 'reason': 'No confirmed creation UID; manual inspection required'}
+        return unknown_cleanup(request)
     meta = returned['metadata']
     prefix, resource = ('/api/v1', 'pods') if request['kind'] == 'Pod' else ('/apis/apps/v1', 'deployments')
     uri = f"{prefix}/namespaces/{meta['namespace']}/{resource}/{meta['name']}"
@@ -310,6 +342,12 @@ def cleanup(k, request, returned):
     return result
 
 
+def has_admission_gate(obj):
+    spec = obj.get('spec') if isinstance(obj, dict) else None
+    gates = spec.get('schedulingGates') if isinstance(spec, dict) else None
+    return isinstance(gates, list) and ADMISSION_GATE in gates
+
+
 def admission(k, case, request, record):
     returned = None
     for stage, flags in (('dryRun', ['--dry-run=server']), ('actual', [])):
@@ -319,23 +357,32 @@ def admission(k, case, request, record):
                        'observedAt': datetime.now(timezone.utc).isoformat(),
                        'comparison': comparison(record['prediction'], observed)}
         record[stage] = observation
+        if observed.startswith('DENIED_'):
+            observation['gatekeeperReasons'] = gatekeeper_reasons(case, response['stderr'])
         if response['code'] == 0:
             obj = evidence(response)
             observation['object'] = obj
-            if obj['status'] == 'OBSERVED':
+            if obj['status'] == 'OBSERVED' and isinstance(obj['value'], dict):
                 observation['mutations'] = changes(request, obj['value'])
                 if stage == 'actual':
                     returned = obj['value']
             else:
                 observation['comparison'] = UNKNOWN
-        if stage == 'actual' and response['code'] is None:
-            record['cleanup'] = {'status': UNKNOWN, 'reason': 'Create outcome unknown; inspect the exact run name'}
+            if request['kind'] == 'Pod' and not has_admission_gate(obj.get('value')):
+                observation['safetyError'] = 'Admission-only scheduling gate not confirmed'
+        if stage == 'dryRun' and request['kind'] == 'Pod' and (
+                observed == 'UNKNOWN_ERROR' or observation.get('safetyError')):
+            record['actual'] = {'decision': NOT_TESTED, 'comparison': UNKNOWN,
+                                'reason': 'Dry-run did not confirm the admission-only scheduling gate'}
+            return None
+        if stage == 'actual' and (observed == 'UNKNOWN_ERROR' or (observed == 'ADMITTED' and not returned)):
+            record['cleanup'] = unknown_cleanup(request)
     return returned
 
 
 def runtime(k, ca, request, created, endpoints, report):
     name = request['metadata']['name']
-    report.update(status=NOT_TESTED, persistence=NOT_TESTED, workloadIdentity=NOT_TESTED)
+    report.update(status=NOT_TESTED, persistence=NOT_TESTED, workloadIdentity=NOT_TESTED, httpPodUid=UNKNOWN)
     if not owned(request, created):
         report['reason'] = 'Cannot verify ownership of the created Deployment'
         return
@@ -400,6 +447,7 @@ def table(report):
             dry_compared = record.get('dryRun', {}).get('comparison', UNKNOWN)
             compared = record.get('actual', {}).get('comparison', UNKNOWN)
             lines.append(f"| {target['profile']['name']} | [{case}]({record['requestFile']}) | {record['prediction']} | {dry} | {actual} | {dry_compared} / {compared} |")
+    for target in report['targets']:
         lines.extend(['', f"{target['profile']['name']} runtime: {target['runtime']['status']}. "
                       'Persistence and workload identity: NOT_TESTED.', ''])
     lines += ['No overall admission guarantee follows from NO_KNOWN_DENIAL.',
@@ -491,15 +539,15 @@ def main(argv=None):
                             finally:
                                 if created:
                                     entry['cleanup'] = cleanup(k, request, created)
-                                elif entry.get('actual', {}).get('decision') == 'ADMITTED':
-                                    entry['cleanup'] = {'status': UNKNOWN, 'reason': 'Creation response has no usable object'}
                                 save(args.out / 'report.json', report)
                     except (ValueError, KeyError, TypeError, OSError) as exc:
                         record['error'] = str(exc)
             complete = all(t['runtime']['status'] == 'VERIFIED' and not t.get('error') and all(
                 c.get('actual', {}).get('comparison') == 'CONSISTENT_WITH_CHECKED_RULES' and
                 c.get('dryRun', {}).get('comparison') == 'CONSISTENT_WITH_CHECKED_RULES' and
-                c.get('cleanup', {}).get('status', 'DELETED') == 'DELETED' for c in t['cases'].values())
+                not c.get('actual', {}).get('safetyError') and
+                (c['actual']['decision'] != 'ADMITTED' or c.get('cleanup', {}).get('status') == 'DELETED')
+                for c in t['cases'].values())
                 for t in report['targets'])
             return 0 if complete else 1
         return 0 if valid else 2
