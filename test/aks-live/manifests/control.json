@@ -1,0 +1,40 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "ca-control",
+    "namespace": "ca-conformance"
+  },
+  "spec": {
+    "os": { "name": "linux" },
+    "nodeSelector": { "kubernetes.io/os": "linux" },
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 10001,
+      "runAsGroup": 10001,
+      "seccompProfile": { "type": "RuntimeDefault" }
+    },
+    "containers": [
+      {
+        "name": "web",
+        "image": "python:3.13-alpine",
+        "command": ["python", "-m", "http.server", "8080", "--directory", "/tmp"],
+        "ports": [{ "name": "http", "containerPort": 8080 }],
+        "readinessProbe": { "httpGet": { "path": "/", "port": "http" } },
+        "livenessProbe": { "httpGet": { "path": "/", "port": "http" } },
+        "resources": {
+          "requests": { "cpu": "100m", "memory": "128Mi" },
+          "limits": { "cpu": "200m", "memory": "256Mi" }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "readOnlyRootFilesystem": true,
+          "capabilities": { "drop": ["ALL"] }
+        },
+        "volumeMounts": [{ "name": "tmp", "mountPath": "/tmp" }]
+      }
+    ],
+    "volumes": [{ "name": "tmp", "emptyDir": { "sizeLimit": "64Mi" } }]
+  }
+}
