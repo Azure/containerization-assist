@@ -6,7 +6,7 @@
 
 import { describe, test, expect } from '@jest/globals';
 import {
-  // All 11 tool functions
+  // All 12 tool functions
   analyzeRepo,
   generateDockerfile,
   fixDockerfile,
@@ -26,7 +26,7 @@ import {
 } from '../../../src/sdk';
 
 describe('SDK Exports', () => {
-  describe('Function exports (all 11 tools)', () => {
+  describe('Function exports (all 12 tools)', () => {
     test('exports analyzeRepo function', () => {
       expect(typeof analyzeRepo).toBe('function');
     });
@@ -76,7 +76,7 @@ describe('SDK Exports', () => {
     });
   });
 
-  describe('Tools object (all 11 tools)', () => {
+  describe('Tools object (all 12 tools)', () => {
     test('exports tools.analyzeRepo', () => {
       expect(tools.analyzeRepo).toBeDefined();
       expect(tools.analyzeRepo.name).toBe('analyze-repo');
@@ -132,8 +132,8 @@ describe('SDK Exports', () => {
       expect(tools.ops.name).toBe('ops');
     });
 
-    test('exports exactly 11 tools', () => {
-      expect(Object.keys(tools)).toHaveLength(11);
+    test('exports exactly 12 tools', () => {
+      expect(Object.keys(tools)).toHaveLength(12);
     });
   });
 

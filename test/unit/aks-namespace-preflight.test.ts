@@ -11,6 +11,19 @@ const prompt = buildAksRemoteDevLoopPrompt({
 });
 const skill = readFileSync(join(__dirname, '../../skills/deploy-to-aks/SKILL.md'), 'utf8');
 
+it('validates the final rendered apply set with project policies before deployment', () => {
+  const steps = prompt.split(/^### Step \d+ — /m).slice(1);
+  const validation = steps.findIndex((step) =>
+    step.startsWith('Validate the rendered deployment artifacts'),
+  );
+  expect(validation).toBeGreaterThan(
+    steps.findIndex((step) => step.startsWith('Generate Kubernetes manifests')),
+  );
+  expect(steps[validation]).toContain('workspacePath set to the confirmed repository root');
+  expect(steps[validation]).toContain('selected preparation manifests');
+  expect(steps[validation + 1]).toMatch(/^Deploy to AKS/);
+});
+
 describe.each([
   ['aks-loop prompt', prompt],
   ['deploy-to-aks skill', skill],

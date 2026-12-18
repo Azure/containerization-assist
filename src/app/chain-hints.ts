@@ -48,7 +48,7 @@ export const DEFAULT_CHAIN_HINTS: ChainHintsRegistry = {
 
   [TOOL_NAME.GENERATE_K8S_MANIFESTS]: {
     success:
-      'Kubernetes manifests generated successfully. Next: Call prepare-cluster to create a kind cluster to deploy to.',
+      'Manifest plan generated. Write the files, then check rendered Kubernetes YAML with validate-deployment-artifacts before deployment.',
     failure: 'Manifest generation failed. Ensure you have a valid image and try again.',
   },
 

@@ -85,6 +85,8 @@ describe('generate-k8s-manifests with policy configuration', () => {
       if (result.ok) {
         const manifests = result.value;
         expect(manifests.summary).toContain('Policy Config');
+        // A plan can use policy defaults, but there are no rendered artifacts to evaluate yet.
+        expect(manifests.policyValidation).toBeUndefined();
       }
     });
   });

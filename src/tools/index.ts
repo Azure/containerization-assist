@@ -9,6 +9,7 @@ import prepareClusterTool from './prepare-cluster/tool';
 import pushImageTool from './push-image/tool';
 import scanImageTool from './scan-image/tool';
 import tagImageTool from './tag-image/tool';
+import validateDeploymentArtifactsTool from './validate-deployment-artifacts/tool';
 import validateGithubWorkflowTool from './validate-github-workflow/tool';
 import verifyDeployTool from './verify-deploy/tool';
 import { TOOL_NAME, WORKFLOW_TOOL_NAME, ToolName } from './shared/toolDefinition';
@@ -27,6 +28,7 @@ prepareClusterTool.name = TOOL_NAME.PREPARE_CLUSTER;
 pushImageTool.name = TOOL_NAME.PUSH_IMAGE;
 scanImageTool.name = TOOL_NAME.SCAN_IMAGE;
 tagImageTool.name = TOOL_NAME.TAG_IMAGE;
+validateDeploymentArtifactsTool.name = TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS;
 validateGithubWorkflowTool.name = TOOL_NAME.VALIDATE_GITHUB_WORKFLOW;
 verifyDeployTool.name = TOOL_NAME.VERIFY_DEPLOY;
 
@@ -43,6 +45,7 @@ export type Tool = (
   | typeof pushImageTool
   | typeof scanImageTool
   | typeof tagImageTool
+  | typeof validateDeploymentArtifactsTool
   | typeof validateGithubWorkflowTool
   | typeof verifyDeployTool
 ) & { name: ToolName };
@@ -56,6 +59,7 @@ export const ALL_TOOLS: readonly Tool[] = [
   generateDockerfileTool,
   generateGithubWorkflowTool,
   generateK8sManifestsTool,
+  validateDeploymentArtifactsTool,
   validateGithubWorkflowTool,
 
   // Operational/deterministic tools
@@ -82,6 +86,7 @@ export {
   pushImageTool,
   scanImageTool,
   tagImageTool,
+  validateDeploymentArtifactsTool,
   validateGithubWorkflowTool,
   verifyDeployTool,
 };
