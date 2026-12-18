@@ -1,6 +1,11 @@
 ---
 name: deploy-to-aks
-description: End-to-end orchestrator that takes a source repository through analysis → Dockerfile → image build → security scan → AKS cluster prep → ACR push → Kubernetes manifests → deploy → verify on a real **Azure AKS** cluster. Trigger ONLY when the user explicitly names Azure, AKS, or ACR — e.g. "deploy to AKS", "deploy to Azure", "ship to Azure", "push to ACR", "containerize and deploy to Azure", "AKS dev loop", "run this on AKS", "get this on AKS". Do **NOT** trigger on generic deployment phrasing like "deploy this app", "deploy to kubernetes", "deploy to k8s", "deploy to the cloud", "deploy to minikube", "deploy to kind", "deploy locally", or any other non-Azure target — those are not this skill. If the target is ambiguous, ask the user whether they mean AKS before starting. Required inputs: container registry login server (e.g. `myregistry.azurecr.io`), resource group, AKS cluster name. Optional: namespace, image name.
+description: >-
+  End-to-end orchestrator that takes a source repository through analysis → Dockerfile → image build → security scan → AKS cluster prep → ACR push → Kubernetes manifests → deploy → verify on a real **Azure AKS** cluster.
+  Trigger ONLY when the user explicitly names Azure, AKS, or ACR — e.g. "deploy to AKS", "deploy to Azure", "ship to Azure", "push to ACR", "containerize and deploy to Azure", "AKS dev loop", "run this on AKS", "get this on AKS".
+  Do **NOT** trigger on generic deployment phrasing like "deploy this app", "deploy to kubernetes", "deploy to k8s", "deploy to the cloud", "deploy to minikube", "deploy to kind", "deploy locally", or any other non-Azure target — those are not this skill.
+  If the target is ambiguous, ask the user whether they mean AKS before starting.
+  Required inputs: container registry login server (e.g. `myregistry.azurecr.io`), resource group, AKS cluster name. Optional: namespace, image name.
 ---
 
 # Deploy to AKS
@@ -47,7 +52,7 @@ Run the steps strictly in order. **Retry each step up to 2 times** before haltin
 
 1. `az aks list -g <resourceGroup> --query "[].{name:name, sku:sku.name, fqdn:fqdn}" -o json`.
 2. Picker (default = `clusterName` from input or first listed; additional = other clusters in RG; free-text fallback).
-3. Validate: `az aks show -g <resourceGroup> -n "<clusterName>" --query "{name:name, fqdn:fqdn, sku:sku.name, azureRbac:aadProfile.enableAzureRbac, localAccountsDisabled:disableLocalAccounts}" -o json`.
+3. Validate: `az aks show -g <resourceGroup> -n "<clusterName>" --query "{name:name, fqdn:fqdn, privateFqdn:privateFqdn, sku:sku.name, azureRbac:aadProfile.enableAzureRbac, localAccountsDisabled:disableLocalAccounts}" -o json`.
 4. **Record metadata:**
    - `isAutomatic` = `sku == "Automatic"`
    - `isAzureRbac` = `azureRbac == true`
@@ -64,14 +69,8 @@ Run the steps strictly in order. **Retry each step up to 2 times** before haltin
 1. `az acr list --query "[].{name:name, loginServer:loginServer}" -o json`.
 2. Picker (default = the input `registry` matched by `loginServer`, or first ACR; free-text fallback).
 3. Normalize so you retain **both** `<acrName>` and `<loginServer>`.
-4. Validate: `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer}" -o json`.
-5. **Validate AKS→ACR pull authorization:**
-   - `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`.
-   - On failure, try `az aks update -g <resourceGroup> -n <clusterName> --attach-acr <acrName>`.
-   - If attach also fails (e.g. `AuthorizationFailed`), tell the user:
-     > "The AKS cluster cannot pull from this ACR. Attaching requires **Owner** or **User Access Administrator** on the ACR resource. Ask someone with that role to run: `az aks update -g <rg> -n <cluster> --attach-acr <acrName>`."
-   - **Halt** until pull access is verified.
-6. Confirm: "Using ACR **<loginServer>** (`<acrName>`). Cluster pull access verified."
+4. Validate: `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer, roleAssignmentMode:roleAssignmentMode}" -o json`.
+5. Record the registry permission mode for pull troubleshooting. Defer any optional cluster diagnostic until after Step 11 verifies effective access.
 
 ### Step 5 — Analyze the repository
 
@@ -87,7 +86,7 @@ For each target module where `detectedDatabases` is non-empty, ask:
 
 1. Do these exist as Azure PaaS services (Azure Database for PostgreSQL, Azure Cache for Redis, …)?
 2. If yes, collect server hostname(s) and database name(s) per module.
-3. Confirm the managed identity client ID for workload identity auth.
+3. Confirm the application's authentication method. If using AKS workload identity, collect the managed identity client ID and confirm that the application supports token authentication.
 
 Skip if no module has detected databases.
 
@@ -131,54 +130,49 @@ Retry up to 2 times if generation/remediation fails.
 3. If any **critical** or **high** issues are reported: follow the `fix-dockerfile` skill using the scan results as context, then rebuild (Step 9) and rescan. Retry the fix/rebuild/scan loop **up to 2 times**.
 4. Do not proceed past unresolved critical findings unless the user explicitly approves.
 
-### Step 11 — Verify effective access (AKS Automatic / Azure RBAC)
+### Step 11 — Verify effective access to the target namespace
 
-**Skip this step entirely** if `isAutomatic !== true` AND `isAzureRbac !== true`.
-
-Otherwise:
+Run for every AKS cluster, including Standard with Kubernetes RBAC.
 
 1. **Compute scopes:**
    - `clusterScope` = `/subscriptions/<subscriptionId>/resourceGroups/<resourceGroup>/providers/Microsoft.ContainerService/managedClusters/<clusterName>`
    - `namespaceScope` = `<clusterScope>/namespaces/<namespace>`
 
-2. **Control-plane probe — fetch kubeconfig:**
-   - `az aks get-credentials -g <resourceGroup> -n "<clusterName>" --overwrite-existing` (omit `--admin`; AKS Automatic disables local accounts).
-   - On failure: **halt**, run the `canSelfRemediate` probe below, emit the remediation block (Case A or B) for missing role `Azure Kubernetes Service Cluster User Role @ <clusterScope>`, wait for the user, then poll `az aks get-credentials` every **15 s for up to 5 min**.
+2. Verify the current kubeconfig uses the intended deploying identity and its server (`kubectl config view --minify`) matches the selected AKS endpoint (public or private FQDN). If needed, run `az aks get-credentials -g <resourceGroup> -n "<clusterName>" --overwrite-existing` without `--admin`, then recheck before probing.
+   - Halt if the target or credentials cannot be verified. For a permission denial fetching user credentials, use the remediation block below for `Azure Kubernetes Service Cluster User Role @ <clusterScope>`. After confirmation poll `az aks get-credentials` every **15 s for up to 5 min**. Report other errors as observed.
 
-3. **`canSelfRemediate` probe (used by Steps 2 and 4 remediation):**
-   - `az rest --method post --url "https://management.azure.com<clusterScope>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"` — inspect `actions` / `notActions` for `Microsoft.Authorization/roleAssignments/write`.
+3. **`canSelfRemediate` probe (for a control-plane permission denial):**
+   - `az rest --method get --url "https://management.azure.com<clusterScope>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"` — inspect `actions` / `notActions` for `Microsoft.Authorization/roleAssignments/write`.
    - Fallback: `az role assignment list --assignee <callerPrincipalId> --scope <clusterScope> --include-inherited -o json` for any of `Owner`, `User Access Administrator`, `Role Based Access Control Administrator`. If that also fails with `AuthorizationFailed`, set `canSelfRemediate = false`.
 
-4. **Data-plane probes** (run before any read calls):
-   - `kubectl auth can-i create namespaces` (cluster-scoped)
-   - `kubectl auth can-i create deployments -n <namespace>`
-   - `kubectl auth can-i create services -n <namespace>`
-   - `kubectl auth can-i create configmaps -n <namespace>`
-   - `kubectl auth can-i get pods -n <namespace>`
-   - If `create namespaces == no` but **all** namespace-scoped probes pass, surface this and continue **only if** an admin will pre-create the namespace.
-   - If **any** namespace-scoped probe returns `no`: **halt**, emit the remediation block for missing roles:
-     - `Azure Kubernetes Service RBAC Writer @ <namespaceScope>` (for deploy/services/configmaps)
-     - `Azure Kubernetes Service RBAC Admin @ <clusterScope>` (additionally, if namespace must be created)
-   - Wait for the user, then poll the failed `kubectl auth can-i` checks every **10 s for up to 2 min**.
+4. For each known apply or verification operation, run `kubectl auth can-i <verb> <resource>[.<group>][/<name>] -n <namespace>` as the deploying identity (e.g. `kubectl auth can-i list pods -n <namespace>` for pod inspection). Use the actual resource name for named requests. A server answer establishes connectivity; role assignment listings are informational only.
+   - Halt on a required `no`; report the verb/resource/scope and request the narrowest applicable Azure RBAC grant or Kubernetes RoleBinding. After confirmation retry the failed probes every **10 s for up to 2 min**. On authentication, network or review errors report unknown and resolve the error before proceeding.
 
-5. **Connectivity sanity:** compare `fqdn` from Step 3 to the hostname in `kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'`. Run `kubectl get nodes --no-headers`. Check `kubectl get namespace <namespace> --no-headers --ignore-not-found` and record `namespaceExists`.
+5. For optional preparation inventory, probe `kubectl auth can-i list nodes` and `kubectl auth can-i get namespaces/<namespace>`. Only if the latter succeeds, run `kubectl get namespace <namespace>`. A denied read leaves existence unknown; accept confirmation from the namespace owner that it is provisioned. Neither an empty namespaced list nor a successful can-i proves existence.
+   - Reuse a confirmed existing namespace. Only if confirmed missing, check `kubectl auth can-i create namespaces` for a planned creation. If creation is denied or existence is unknown, ask the owner to provision or confirm an existing target. Do not continue with unresolved namespace state.
 
-6. Confirm: "✅ Effective access verified for caller `<userName>` on cluster `<clusterName>`. Proceeding."
-
-**Remediation block format** (use for any HALT in Steps 2 and 4):
+**Control-plane remediation block:**
 
 - **Case A — `canSelfRemediate === true`:** present a `⚠️` summary, the missing role(s), and one `az role assignment create --role "<Role>" --assignee <callerPrincipalId> --scope "<scope>"` command per role. Offer to run it (with confirmation), then poll.
 - **Case B — `canSelfRemediate === false`:** present the same summary + roles, but tell the user to ask an **Owner**, **User Access Administrator**, or **Role Based Access Control Administrator** to run the same `az role assignment create` commands. Include hand-off identifiers (`callerPrincipalId`, `userType`, `clusterScope`, `namespaceScope`). Do **NOT** attempt the role assignment yourself.
 - Append "Note: AKS Automatic disables local accounts; `--admin` kubeconfig is unavailable." when `localAccountsDisabled` or `isAutomatic` is true.
 
+**Optional registry diagnostic — skip by default.** It creates, attaches to, and deletes a temporary Pod in `default` with host networking and hostPath mounts. Approval to deploy to the target namespace does not authorize this diagnostic.
+
+- Only if the user requests the diagnostic, explain these writes and obtain explicit approval for this cluster and `default`. Use the verified cluster and deploying identity to run `kubectl auth can-i <verb> pods -n default` for create, get, list, watch, and delete. Also check get and create on pods/attach (`--subresource=attach`) and get on pods/log (`--subresource=log`) in `default`.
+- Only with approval and all permissions confirmed, run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`. Otherwise report **not run** and continue in the target namespace; do not request broader grants. If admission rejects the diagnostic Pod, report the reason and continue without retrying it.
+- Distinguish DNS, firewall, and caller diagnostic permissions from a confirmed pull authorization denial. Do not change roles on an inconclusive result. For a confirmed authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:
+  - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.
+  - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.
+  - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.
+
 ### Step 12 — Prepare the cluster
 
-1. Call the **`prepare-cluster`** tool with:
+1. If either optional probe (get the named namespace, list nodes) was denied or unknown, skip **`prepare-cluster`** and report the unavailable inventory/platform information. Otherwise call it with:
    - `clusterType: "generic"` (assumes the existing AKS cluster)
    - `namespace`: `<namespace>`
    - `targetPlatform: "linux/amd64"`
-2. Retry up to 2 times.
-3. If kubeconfig is missing, run `az aks get-credentials --resource-group <resourceGroup> --name <clusterName>` first.
+2. Review this advisory plan. Defer any setup writes (including its ServiceAccount) to the checked apply set in Step 16. Never infer a missing namespace from a probe error.
 
 ### Step 13 — Tag the image for ACR
 
@@ -200,7 +194,7 @@ If no manifests exist for the target module(s), follow the `generate-k8s-manifes
    - `namespace` = `<namespace>`
    - `environment` = `production`
    - `image` = `<loginServer>/<imageName>:<tag>`
-   - `detectedDatabases` and `detectedEnvVars` from Step 5
+   - `detectedDatabases` and `detectedEnvVars` from Step 5, plus the confirmed endpoints and authentication method from Step 6
    - `analysis` = the analyze-repo result
 2. The skill writes one YAML file per resource to `<modulePath>/k8s/`.
 
@@ -214,15 +208,17 @@ The generate-k8s-manifests skill already produces these for `environment == prod
 
 ### Step 16 — Deploy
 
-1. Ensure the namespace exists (idempotent): `kubectl create namespace <namespace> --dry-run=client -o yaml | kubectl apply -f -`.
-2. Apply manifests: `kubectl apply -f <modulePath>/k8s/ --namespace <namespace>`.
-3. Retry up to 2 times.
+1. Inventory the final apply set, including selected preparation manifests. Exclude Namespace documents for the target; handle namespace creation separately. Split multi-document files as needed. Stop for explicit approval and separate permission checks for anything cluster-scoped or outside the target namespace.
+2. Before any write, repeat the effective-access checks for each actual API resource and operation in this set (including serviceaccounts, secrets, horizontalpodautoscalers.autoscaling and persistentvolumeclaims when present). For client-side apply, check get on the named object, then create on the resource for NotFound or patch on the named object for an existing object. A denied/unknown lookup is not NotFound. Recheck if the plan or object state changes.
+3. Include the planned verification reads (named deployments.apps and services, list pods/events, watch for a rollout if used). For diagnostics, check get pods with --subresource=log only when logs are needed; report unavailable optional diagnostics separately. Halt on denied or unknown required access.
+4. Reuse an existing namespace without writing it. Only for a confirmed missing namespace with authorized creation, run `kubectl create namespace <namespace>`; on AlreadyExists reuse it. Apply only the checked objects with `kubectl apply -n <namespace> -f <reviewed-file>`.
 
 ### Step 17 — Verify
 
 1. Call the **`verify-deploy`** tool with `<namespace>` to check pod status, readiness, and events.
 2. On failure: inspect pod logs and events, fix the underlying issue (re-run an earlier step if needed), redeploy. Retry up to 2 times.
 3. If a `Service` of type `LoadBalancer` or an `Ingress` is configured, report the external IP / hostname to the user.
+4. Regardless of the diagnostic outcome, confirm the deployed workload pulls the intended image. Inspect its Pod image reference, image ID, and pull events in the target namespace. Report cached images or missing pull evidence as unverified registry access. A denial for the intended image needs remediation; a diagnostic result alone does not establish one.
 
 ## Tool / skill catalog used by this loop
 
@@ -246,7 +242,7 @@ The generate-k8s-manifests skill already produces these for `environment == prod
 - If a tool or skill returns chain hints / next-step suggestions, follow them.
 - Use `linux/amd64` for all builds (standard AKS node arch).
 - For ACR auth issues, guide the user through `az acr login` before retrying push.
-- If the RBAC check in Step 11 halts the workflow, follow its embedded instructions exactly: emit the missing-roles diagnostic, wait for the user, and poll until access propagates. Do **NOT** proceed to deploy or verify until probes pass.
+- If a required effective-access probe fails, resolve the reported operation and scope and recheck before proceeding.
 - Do **NOT** suggest `az aks command invoke` as an RBAC bypass when `isAzureRbac == true` — it authenticates as the caller and hits the same `Forbidden`.
 - Do **NOT** suggest `--admin` kubeconfig when `localAccountsDisabled == true` — AKS will reject it.
 - When using `vscode_askQuestions` for pickers, always include a free-text input so the user can type a value manually.

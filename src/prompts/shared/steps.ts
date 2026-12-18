@@ -25,7 +25,7 @@ const NAMESPACE_SCOPE_TEMPLATE = `${CLUSTER_SCOPE_TEMPLATE}/namespaces/<namespac
 
 /** Note appended to remediation messages on AKS Automatic clusters. */
 const LOCAL_ACCOUNTS_NOTE =
-  'Note: AKS Automatic disables local accounts; --admin kubeconfig is unavailable.';
+  'When local accounts are disabled (including AKS Automatic), --admin kubeconfig is unavailable.';
 
 /** Identity / privilege roles that imply `Microsoft.Authorization/roleAssignments/write`. */
 const ROLE_ASSIGNMENT_WRITER_ROLES =
@@ -50,13 +50,12 @@ function pickerBlock(opts: {
 
 /**
  * Snippet describing how to determine whether the caller can grant role
- * assignments themselves. Used by the control-plane and data-plane failure
- * branches in `aksRbacPreDeployCheck`.
+ * assignments themselves after a control-plane authorization failure.
  */
 function canSelfRemediateProbeSnippet(): string {
   return [
     '   - **Determine whether the caller can self-remediate** (sets/refreshes `canSelfRemediate`):',
-    '     - Run: `az rest --method post --url "https://management.azure.com<clusterScope>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"` and inspect `actions` / `notActions` for `Microsoft.Authorization/roleAssignments/write`.',
+    '     - Run: `az rest --method get --url "https://management.azure.com<clusterScope>/providers/Microsoft.Authorization/permissions?api-version=2022-04-01"` and inspect `actions` / `notActions` for `Microsoft.Authorization/roleAssignments/write`.',
     `     - If that command fails or is unavailable, fall back to inspecting \`az role assignment list --assignee <callerPrincipalId> --scope <clusterScope> --include-inherited -o json\` for any of: ${ROLE_ASSIGNMENT_WRITER_ROLES}. If that listing also fails with \`AuthorizationFailed\`, set \`canSelfRemediate = false\`.`,
   ].join('\n');
 }
@@ -206,7 +205,7 @@ export function azureSubscriptionStep(): Step {
  *
  * Lists clusters, picks one, fetches metadata, captures the caller's identity.
  * **No `kubectl` calls** here — kubeconfig fetch and all kubectl probes
- * (`auth can-i`, `get nodes`, `get namespace`) are deferred to
+ * (`auth can-i`, optional namespace lookup) are deferred to
  * `aksRbacPreDeployCheck()` so missing-RBAC failures surface as actionable
  * role-assignment errors rather than opaque `Forbidden` responses.
  */
@@ -222,7 +221,7 @@ export function aksClusterValidationStep(): Step {
         freeTextLabel: 'allow the user to type a cluster name manually',
       })}`,
       '3. **Validate** the selected cluster exists:',
-      '   - Run `az aks show -g <resourceGroup> -n "<selectedCluster>" --query "{name:name, fqdn:fqdn, sku:sku.name, azureRbac:aadProfile.enableAzureRbac, localAccountsDisabled:disableLocalAccounts}" -o json`.',
+      '   - Run `az aks show -g <resourceGroup> -n "<selectedCluster>" --query "{name:name, fqdn:fqdn, privateFqdn:privateFqdn, sku:sku.name, azureRbac:aadProfile.enableAzureRbac, localAccountsDisabled:disableLocalAccounts}" -o json`.',
       '   - If the command fails, inform the user and re-prompt.',
       '4. **Record cluster metadata** for downstream steps:',
       '   - `isAutomatic` = (`sku` == `"Automatic"`) — affects manifest generation and RBAC strategy',
@@ -239,43 +238,24 @@ export function aksClusterValidationStep(): Step {
 }
 
 /**
- * Pre-flight step: Effective-access check for AKS Automatic / Azure-RBAC clusters.
- *
- * Runs immediately after `aksClusterValidationStep()`. Strict order:
- *   1. Compute scopes
- *   2. Control-plane probe (`az aks get-credentials`) — must be first; without
- *      a kubeconfig no kubectl works.
- *   3. Structured RBAC inspection (`az role assignment list` + write-capability
- *      probe) — gives precise, actionable remediation when readable.
- *   4. Data-plane RBAC probes (`kubectl auth can-i`) — definitive truth source.
- *   5. Connectivity / inventory (`kubectl get nodes`, `kubectl get namespace`)
- *      — only after RBAC is confirmed, so failures here are network/cluster
- *      issues rather than authorization issues.
- *   6. Confirmation.
- *
- * Both control-plane and data-plane failure branches share a single
- * `rbacRemediationBlock` helper so Case A / Case B logic isn't duplicated.
- *
- * On AKS Standard *without* Azure RBAC, this step is a no-op.
+ * Check the selected context and known operations before optional cluster probes.
+ * The deployment step refines these checks once concrete manifests exist.
  */
 export function aksRbacPreDeployCheck(): Step {
   return {
-    heading: 'Verify effective access (AKS Automatic / Azure RBAC)',
+    heading: 'Verify effective access to the target namespace',
     body: [
-      '**Skip this step entirely** if `isAutomatic !== true` AND `isAzureRbac !== true`.',
-      'For all other AKS clusters (Automatic, or Standard with Azure RBAC enabled), perform the checks below.',
+      'Run for every AKS cluster, including Standard with Kubernetes RBAC.',
       '',
       '1. **Compute scopes** for diagnostics and remediation:',
       `   - \`clusterScope\` = \`${CLUSTER_SCOPE_TEMPLATE}\``,
       `   - \`namespaceScope\` = \`${NAMESPACE_SCOPE_TEMPLATE}\``,
       '',
-      '2. **Control-plane probe** — fetch kubeconfig:',
-      '   - Run `az aks get-credentials -g <resourceGroup> -n "<clusterName>" --overwrite-existing` (omit `--admin`; AKS Automatic disables local accounts).',
-      '   - If this command **fails** (non-zero exit), the caller likely lacks the cluster-level role required to obtain a kubeconfig. **HALT** the workflow.',
+      '2. Verify the current kubeconfig uses the intended deploying identity and its server (`kubectl config view --minify`) matches the selected AKS endpoint (public or private FQDN). If needed, run `az aks get-credentials -g <resourceGroup> -n "<clusterName>" --overwrite-existing` without `--admin`, then recheck before probing.',
+      '   - Halt if the target or credentials cannot be verified. For a permission denial fetching user credentials, use this control-plane remediation; report other errors as observed:',
       canSelfRemediateProbeSnippet(),
       rbacRemediationBlock({
-        failureSummary:
-          'Cannot fetch kubeconfig for AKS [Automatic|Azure-RBAC] cluster <clusterName>.',
+        failureSummary: 'Cannot fetch user credentials for AKS cluster <clusterName>.',
         missingRoles: [
           { role: 'Azure Kubernetes Service Cluster User Role', scope: '<clusterScope>' },
         ],
@@ -290,65 +270,10 @@ export function aksRbacPreDeployCheck(): Step {
       '   - In **either** case, **wait for the user** to confirm the role has been granted, then **poll** by re-running `az aks get-credentials` every **15 seconds for up to 5 minutes** until it succeeds.',
       '   - If polling exceeds the timeout, report the timeout to the user and stop.',
       '',
-      '3. **Structured RBAC role-assignment inspection** (best-effort precision; data-plane probes in Step 4 are still the gate):',
-      "   - List the caller's role assignments at both scopes:",
-      '     - `az role assignment list --assignee <callerPrincipalId> --scope <clusterScope> --include-inherited -o json`',
-      '     - `az role assignment list --assignee <callerPrincipalId> --scope <namespaceScope> --include-inherited -o json`',
-      '   - Bucket the result as `rbacListReadable` / `rbacListUnauthorized` / `rbacListEmpty`.',
-      '   - Refresh `canSelfRemediate` using the same probe defined in Step 2.',
-      '   - **Sufficient roles** (any one is enough; proceed to Step 4 without halting):',
-      '     - At `<clusterScope>`: `Azure Kubernetes Service RBAC Cluster Admin`, `Azure Kubernetes Service RBAC Admin`, OR (`Azure Kubernetes Service Cluster User Role` + `Azure Kubernetes Service RBAC Writer` at `<namespaceScope>`)',
-      '     - At `<namespaceScope>`: `Azure Kubernetes Service RBAC Writer` OR `RBAC Admin`',
-      '   - If `rbacListReadable` and the caller has none of the sufficient role combinations, surface the gap immediately using the Step 4 remediation block.',
-      '   - If `rbacListUnauthorized`, log: "ℹ️ Cannot read your role assignments — falling back to effective-access probes."',
-      '',
-      '4. **Data-plane RBAC probes** via `kubectl auth can-i` (run BEFORE any read calls so missing permissions surface as actionable role errors, not opaque `Forbidden`):',
-      '   - Probe the verbs needed for deployment (assume namespace may not exist yet — we have not listed it):',
-      '     - `kubectl auth can-i create namespaces` (cluster-scoped)',
-      '     - `kubectl auth can-i create deployments  -n <namespace>`',
-      '     - `kubectl auth can-i create services     -n <namespace>`',
-      '     - `kubectl auth can-i create configmaps   -n <namespace>`',
-      '     - `kubectl auth can-i get    pods         -n <namespace>`',
-      '   - Note: `kubectl auth can-i` against a non-existent namespace works — the API server answers hypothetically.',
-      '   - If `can-i create namespaces` returns `no` AND all namespace-scoped probes return `yes`, that is acceptable **only if** an admin will pre-create the namespace. Surface this to the user and continue.',
-      '   - If **any** namespace-scoped probe returns `no` (or Step 3 already detected missing roles), **HALT** the workflow.',
-      rbacRemediationBlock({
-        failureSummary:
-          'Insufficient Kubernetes data-plane permissions on AKS [Automatic|Azure-RBAC] cluster <clusterName>.',
-        failedProbesLines: [
-          '     Failed probes: <list of failed `kubectl auth can-i` checks>',
-          '     Current role assignments visible to you: <JSON from Step 3 if rbacListReadable, otherwise "(unknown)">',
-        ],
-        missingRoles: [
-          {
-            role: 'Azure Kubernetes Service RBAC Writer',
-            scope: '<namespaceScope>',
-            note: 'for deploy/services/configmaps in this namespace',
-          },
-          {
-            role: 'Azure Kubernetes Service RBAC Admin',
-            scope: '<clusterScope>',
-            note: 'additionally, if the namespace must be created',
-          },
-        ],
-        handOffIdentifiers: [
-          { label: 'Caller principal id:', placeholder: '<callerPrincipalId>' },
-          { label: 'Caller type:', placeholder: '<userType>' },
-          { label: 'Cluster scope:', placeholder: '<clusterScope>' },
-          { label: 'Namespace scope:', placeholder: '<namespaceScope>' },
-        ],
-      }),
-      '',
-      '   - **In both cases**, **wait for the user** to confirm the roles have been granted, then **poll** the failed `kubectl auth can-i` probes every **10 seconds for up to 2 minutes** until all return `yes`.',
-      '   - If polling exceeds the timeout, report the timeout and stop. Do not proceed.',
-      '',
-      '5. **Verify cluster connectivity** (only after RBAC probes have all passed — this confirms the API server is actually reachable, not just authorized):',
-      "   - Compare `fqdn` from the prior `az aks show` to the hostname portion of `kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'` (parse the server URL first). Ignore expected `https://` and default `:443` differences; the hostnames should match.",
-      '   - Run `kubectl get nodes --no-headers` to confirm API server reachability and that nodes are listed.',
-      '   - Check whether the target namespace already exists: `kubectl get namespace <namespace> --no-headers --ignore-not-found`. Record `namespaceExists` for downstream steps.',
-      '   - If `namespaceExists === false` and the earlier `can-i create namespaces` probe returned `no`, **HALT** here and ask the user (or an admin) to either pre-create the namespace or grant `RBAC Admin` at cluster scope; do not proceed.',
-      '',
-      '6. On all probes passing, confirm: "✅ Effective access verified (RBAC + control plane + data plane) for caller <userName> on cluster <clusterName>. Proceeding."',
+      '3. For each known apply or verification operation, run `kubectl auth can-i <verb> <resource>[.<group>][/<name>] -n <namespace>` as the deploying identity (e.g. `kubectl auth can-i list pods -n <namespace>` for pod inspection). Use the actual resource name for named requests. A server answer establishes connectivity; role assignment listings are informational only.',
+      '   - Halt on a required no; report the verb/resource/scope and request the narrowest applicable Azure RBAC grant or Kubernetes RoleBinding. After confirmation retry the failed probes every 10 seconds for up to 2 minutes. On authentication, network or review errors report unknown and resolve the error before proceeding.',
+      '4. For optional preparation inventory, probe `kubectl auth can-i list nodes` and `kubectl auth can-i get namespaces/<namespace>`. Only if the latter succeeds, run `kubectl get namespace <namespace>`. A denied read leaves existence unknown; accept confirmation from the namespace owner that it is provisioned. Neither an empty namespaced list nor a successful can-i proves existence.',
+      '   - Reuse a confirmed existing namespace. Only if confirmed missing, check `kubectl auth can-i create namespaces` for a planned creation. If creation is denied or existence is unknown, ask the owner to provision or confirm an existing target. Do not continue with unresolved namespace state.',
     ].join('\n'),
   };
 }
@@ -357,7 +282,7 @@ export function aksRbacPreDeployCheck(): Step {
  * Pre-flight step: ACR selection and validation.
  *
  * Lists registries in the subscription, presents a picker, validates
- * the registry exists and the AKS cluster can pull from it.
+ * the registry exists and offers an optional cluster diagnostic.
  */
 export function acrValidationStep(): Step {
   return {
@@ -375,15 +300,16 @@ export function acrValidationStep(): Step {
       '   - If the user selected an item from `az acr list`, use its `name` as `<acrName>` and its `loginServer` as `<loginServer>`.',
       '   - If the user typed a login server manually, derive `<acrName>` from it (for example, strip `.azurecr.io`) or look it up from the `az acr list` results by matching `loginServer`.',
       '3. **Validate** the selected ACR exists:',
-      '   - Run `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer}" -o json`',
+      '   - Run `az acr show --name "<acrName>" --query "{name:name, loginServer:loginServer, roleAssignmentMode:roleAssignmentMode}" -o json`',
       '   - If the command fails, inform the user and re-prompt.',
-      '4. **Validate AKS→ACR pull authorization**:',
-      '   - Run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`',
-      '   - If the check **fails**, attempt to attach: `az aks update -g <resourceGroup> -n <clusterName> --attach-acr <acrName>`',
-      '   - If attach **also fails** (e.g., `AuthorizationFailed`), inform the user:',
-      '     > "The AKS cluster cannot pull from this ACR. Attaching requires **Owner** or **User Access Administrator** role on the ACR resource (not just the cluster). Ask someone with that role to run: `az aks update -g <rg> -n <cluster> --attach-acr <acrName>`"',
-      '   - Do NOT proceed past this step until ACR pull is confirmed.',
-      '5. Confirm to the user: "Using ACR **<loginServer>** (`<acrName>`). Cluster pull access verified."',
+      '4. **Optional registry diagnostic — skip by default.** It creates, attaches to, and deletes a temporary Pod in `default` with host networking and hostPath mounts. Approval to deploy to the target namespace does not authorize this diagnostic.',
+      '   - Only if the user requests the diagnostic, explain these writes and obtain explicit approval for this cluster and `default`. After effective-access preflight, use the same cluster and deploying identity to run `kubectl auth can-i <verb> pods -n default` for create, get, list, watch, and delete. Also check get and create on pods/attach (`--subresource=attach`) and get on pods/log (`--subresource=log`) in `default`.',
+      '   - Only with approval and all permissions confirmed, run `az aks check-acr -g <resourceGroup> -n <clusterName> --acr <loginServer>`. Otherwise report **not run** and continue in the target namespace; do not request broader grants. If admission rejects the diagnostic Pod, report the reason and continue without retrying it.',
+      '   - If the diagnostic fails, distinguish DNS, firewall, and caller diagnostic permissions from an image pull authorization denial. Do not change roles on an inconclusive result.',
+      '   - For a confirmed pull authorization denial, identify the AKS image-pull identity (normally the kubelet identity), not the user pushing the image. Ask the registry administrator to check its access:',
+      '     - `AbacRepositoryPermissions`: use `Container Registry Repository Reader` with a condition covering the intended repository. Do not use `--attach-acr`.',
+      '     - `LegacyRegistryPermissions`: check the `AcrPull` role on the registry for the pull identity.',
+      '     - Missing or unrecognized mode: report unknown and ask for the registry permission mode before recommending a role.',
     ].join('\n'),
   };
 }
