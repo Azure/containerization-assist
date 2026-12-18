@@ -8,6 +8,7 @@ import { checkPodHttp } from '../../../src/tools/verify-deploy/http-check';
 jest.mock('node:child_process', () => ({ spawn: jest.fn() }));
 
 describe('pod HTTP verification', () => {
+  const context = { name: 'ctx', server: 'https://test.example' };
   it.each([204, 302, 503])('records HTTP %i without following redirects', async (statusCode) => {
     const paths: string[] = [];
     const server = createServer((req, res) => {
@@ -24,17 +25,24 @@ describe('pod HTTP verification', () => {
         kill: jest.fn(),
       });
       jest.mocked(spawn).mockReturnValueOnce(forward as unknown as ReturnType<typeof spawn>);
-      const result = await checkPodHttp('ctx', 'prod', 'app', { port: 8080, path: '/version' });
+      const check = checkPodHttp(context, 'prod', 'app', { port: 8080, path: '/version' });
+      jest
+        .mocked(spawn)
+        .mock.calls[0]?.[2]?.signal?.addEventListener('abort', () =>
+          forward.emit('close', null, 'SIGTERM'),
+        );
+      const result = await check;
       expect(result).toMatchObject({ statusCode, status: statusCode === 204 ? 'pass' : 'fail' });
       expect(paths).toEqual(['/version']);
       expect(spawn).toHaveBeenCalledWith(
         'kubectl',
         [
           '--context=ctx',
+          '--server=https://test.example',
           '--namespace=prod',
           'port-forward',
           '--address=127.0.0.1',
-          'deployment/app',
+          'pod/app',
           ':8080',
         ],
         expect.any(Object),
@@ -46,10 +54,32 @@ describe('pod HTTP verification', () => {
     }
   });
 
+  it('cancels a pending forward and waits for the child to exit', async () => {
+    const actual = jest.requireActual<typeof import('node:child_process')>('node:child_process');
+    jest
+      .mocked(spawn)
+      .mockImplementationOnce((_command, _args, options) =>
+        actual.spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], options),
+      );
+    const controller = new AbortController();
+    const check = checkPodHttp(
+      context,
+      'prod',
+      'app',
+      { port: 8080, path: '/' },
+      controller.signal,
+    );
+    const child = jest.mocked(spawn).mock.results[0]!.value;
+    await once(child, 'spawn');
+    controller.abort(new Error('verification cancelled'));
+    await expect(check).rejects.toThrow('verification cancelled');
+    expect(child.signalCode).toBe('SIGTERM');
+  });
+
   it.each(['https://outside.test/', '//outside.test/', '/\\outside.test', '/v\r\nHeader: value'])(
     'rejects invalid path %j before starting a forward',
     async (path) => {
-      expect(await checkPodHttp('ctx', 'prod', 'app', { port: 8080, path })).toMatchObject({
+      expect(await checkPodHttp(context, 'prod', 'app', { port: 8080, path })).toMatchObject({
         status: 'not-tested',
       });
       expect(spawn).not.toHaveBeenCalled();
@@ -80,7 +110,7 @@ describe('pod HTTP verification', () => {
         kill: jest.fn(),
       });
       jest.mocked(spawn).mockReturnValueOnce(forward as unknown as ReturnType<typeof spawn>);
-      const result = checkPodHttp('ctx', 'prod', 'app', { port: 8080, path: '/version' });
+      const result = checkPodHttp(context, 'prod', 'app', { port: 8080, path: '/version' });
       for (const chunk of chunks) forward.stderr.write(chunk);
       forward.stderr.end();
       forward.emit('close', code, signal);

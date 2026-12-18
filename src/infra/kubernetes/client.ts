@@ -5,6 +5,8 @@
  */
 
 import * as k8s from '@kubernetes/client-node';
+import { setTimeout as delay } from 'node:timers/promises';
+import { declaredTcpPorts, selectRolloutPod, type RolloutPod } from './rollout-pod';
 import type { Logger } from 'pino';
 import { Success, Failure, type Result } from '@/types';
 import { extractK8sErrorGuidance } from './errors';
@@ -16,6 +18,8 @@ export interface DeploymentResult {
   readyReplicas: number;
   totalReplicas: number;
   generation?: number;
+  uid?: string;
+  labelSelector: string;
   observedGeneration?: number;
   revision?: string;
   updatedReplicas: number;
@@ -51,6 +55,10 @@ export function deploymentStatus(deployment: k8s.V1Deployment): DeploymentResult
     updatedReplicas,
     availableReplicas,
     currentReplicas,
+    ...(metadata?.uid && { uid: metadata.uid }),
+    labelSelector: Object.entries(spec?.selector.matchLabels ?? {})
+      .map(([k, v]) => `${k}=${v}`)
+      .join(','),
     totalReplicas: desired,
     ...(generation !== undefined && { generation }),
     ...(observedGeneration !== undefined && { observedGeneration }),
@@ -60,13 +68,7 @@ export function deploymentStatus(deployment: k8s.V1Deployment): DeploymentResult
       status,
       message: message ?? '',
     })),
-    httpPorts: pod?.hostNetwork
-      ? []
-      : (pod?.containers ?? []).flatMap((container) =>
-          (container.ports ?? [])
-            .filter((port) => (port.protocol ?? 'TCP') === 'TCP')
-            .map((port) => port.containerPort),
-        ),
+    httpPorts: declaredTcpPorts(pod),
   };
 }
 
@@ -84,7 +86,13 @@ export interface K8sManifest {
 }
 
 export interface KubernetesClient {
-  contextName: string;
+  portForwardContext: { name: string; server: string };
+  findRolloutPod: (
+    namespace: string,
+    rollout: DeploymentResult,
+    port: number,
+    podName?: string,
+  ) => Promise<RolloutPod | undefined>;
   applyManifest: (manifest: K8sManifest, namespace?: string) => Promise<Result<void>>;
   getDeploymentStatus: (namespace: string, name: string) => Promise<Result<DeploymentResult>>;
   waitForDeploymentReady: (
@@ -112,6 +120,7 @@ export const createKubernetesClient = (
   logger: Logger,
   kubeconfig?: string,
   timeout?: number,
+  signal?: AbortSignal,
 ): KubernetesClient => {
   const kc = new k8s.KubeConfig();
 
@@ -159,10 +168,25 @@ export const createKubernetesClient = (
     }
   }
 
+  const cluster = kc.getCurrentCluster();
+  if (!cluster) throw new Error('No active cluster in kubeconfig');
   const k8sApi = kc.makeApiClient(k8s.AppsV1Api);
   const coreApi = kc.makeApiClient(k8s.CoreV1Api);
   const networkingApi = kc.makeApiClient(k8s.NetworkingV1Api);
   const authApi = kc.makeApiClient(k8s.AuthorizationV1Api);
+  const requestOptions: k8s.ConfigurationOptions | undefined = signal && {
+    middlewareMergeStrategy: 'append',
+    middleware: [
+      {
+        pre(request) {
+          signal.throwIfAborted();
+          request.setSignal(signal);
+          return new k8s.Observable(Promise.resolve(request));
+        },
+        post: (response) => new k8s.Observable(Promise.resolve(response)),
+      },
+    ],
+  };
 
   // Define helper functions that can be reused internally
   const checkNamespaceExists = async (namespace: string): Promise<boolean> => {
@@ -186,7 +210,7 @@ export const createKubernetesClient = (
     name: string,
   ): Promise<Result<DeploymentResult>> => {
     try {
-      const deployment = await k8sApi.readNamespacedDeployment({ name, namespace });
+      const deployment = await k8sApi.readNamespacedDeployment({ name, namespace }, requestOptions);
 
       return Success(deploymentStatus(deployment));
     } catch (error) {
@@ -260,7 +284,25 @@ export const createKubernetesClient = (
       return fetchDeploymentStatus(namespace, name);
     },
 
-    contextName: kc.getCurrentContext(),
+    // Pin the server as well as the context name when kubectl reloads kubeconfig.
+    portForwardContext: { name: kc.getCurrentContext(), server: cluster.server },
+
+    async findRolloutPod(namespace, rollout, port, podName) {
+      if (!rollout.uid || !rollout.revision) return undefined;
+      const { labelSelector } = rollout;
+      const [sets, pods] = await Promise.all([
+        k8sApi.listNamespacedReplicaSet({ namespace, labelSelector }, requestOptions),
+        coreApi.listNamespacedPod(
+          {
+            namespace,
+            labelSelector,
+            ...(podName && { fieldSelector: `metadata.name=${podName}` }),
+          },
+          requestOptions,
+        ),
+      ]);
+      return selectRolloutPod(rollout.uid, rollout.revision, sets.items, pods.items, port);
+    },
 
     /**
      * Check cluster connectivity with timeout
@@ -507,7 +549,7 @@ export const createKubernetesClient = (
           }
 
           // Wait before checking again
-          await new Promise((resolve) => setTimeout(resolve, pollInterval));
+          await delay(pollInterval, undefined, { signal });
         }
 
         // Timeout reached - use last status result to avoid redundant API call

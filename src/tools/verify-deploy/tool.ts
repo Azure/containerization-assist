@@ -26,7 +26,11 @@
 import { setupToolContext } from '@/lib/tool-context-helpers';
 import { extractErrorMessage } from '@/lib/errors';
 import type { ToolContext } from '@/core/context';
-import { createKubernetesClient, type DeploymentResult } from '@/infra/kubernetes/client';
+import {
+  createKubernetesClient,
+  type DeploymentResult,
+  type KubernetesClient,
+} from '@/infra/kubernetes/client';
 import { verifyDeployToolDefinition } from './types';
 
 import { DEFAULT_TIMEOUTS } from '@/config/constants';
@@ -64,6 +68,7 @@ export interface VerifyDeploymentResult extends Record<string, unknown> {
   }>;
   httpCheck?: HttpCheck;
   status: {
+    uid?: string;
     generation?: number;
     observedGeneration?: number;
     revision?: string;
@@ -96,8 +101,9 @@ export interface VerifyDeploymentResult extends Record<string, unknown> {
 async function verifyHttp(
   params: VerifyDeployParams,
   namespace: string,
-  contextName: string,
+  client: KubernetesClient,
   rollout: DeploymentResult,
+  signal?: AbortSignal,
 ): Promise<HttpCheck> {
   if (params.checks && !params.checks.includes('health')) {
     return { status: 'not-tested', message: 'HTTP not tested: health check not requested.' };
@@ -118,7 +124,51 @@ async function verifyHttp(
         'HTTP not tested: requires a declared TCP container port on a pod without host networking.',
     };
   }
-  return checkPodHttp(contextName, namespace, params.deploymentName, params.httpEndpoint);
+  const { port } = params.httpEndpoint;
+  try {
+    const pod = await client.findRolloutPod(namespace, rollout, port);
+    if (!pod)
+      return {
+        status: 'not-tested',
+        message: 'HTTP not tested: no eligible ready Pod owned by the verified revision.',
+      };
+    signal?.throwIfAborted();
+    const http = await checkPodHttp(
+      client.portForwardContext,
+      namespace,
+      pod.name,
+      params.httpEndpoint,
+      signal,
+    );
+    signal?.throwIfAborted();
+    if (http.status === 'not-tested') return http;
+
+    // Kubernetes port-forward addresses a Pod by name. Verify its UID and ownership
+    // after the request before attributing the response to this rollout snapshot.
+    const observed = await client.findRolloutPod(namespace, rollout, port, pod.name);
+    const current = await client.getDeploymentStatus(namespace, params.deploymentName);
+    if (!current.ok) throw new Error(current.error);
+    if (
+      observed?.uid !== pod.uid ||
+      observed.replicaSetUid !== pod.replicaSetUid ||
+      !current.value.ready ||
+      current.value.uid !== rollout.uid ||
+      current.value.generation !== rollout.generation ||
+      current.value.revision !== rollout.revision
+    ) {
+      return {
+        status: 'not-tested',
+        message: 'HTTP result discarded: the verified rollout or Pod changed during the check.',
+      };
+    }
+    return { ...http, podName: pod.name, podUid: pod.uid, replicaSetUid: pod.replicaSetUid };
+  } catch (error) {
+    signal?.throwIfAborted();
+    return {
+      status: 'not-tested',
+      message: `HTTP target could not be verified: ${extractErrorMessage(error)}`,
+    };
+  }
 }
 
 /**
@@ -148,7 +198,9 @@ async function handleVerifyDeployment(
   try {
     logger.info({ checks }, 'Starting Kubernetes deployment verification');
 
-    const k8sClient = createKubernetesClient(logger);
+    const { signal } = context;
+    signal?.throwIfAborted();
+    const k8sClient = createKubernetesClient(logger, undefined, undefined, signal);
 
     if (!configDeploymentName) {
       return Failure('Deployment name is required. Provide deploymentName parameter.', {
@@ -165,13 +217,16 @@ async function handleVerifyDeployment(
     logger.info({ namespace, deploymentName }, 'Checking deployment health');
 
     const wait = await k8sClient.waitForDeploymentReady(namespace, deploymentName, timeout);
+    signal?.throwIfAborted();
     const snapshot = wait.ok
       ? wait
       : await k8sClient.getDeploymentStatus(namespace, deploymentName);
+    signal?.throwIfAborted();
     if (!snapshot.ok) return Failure(snapshot.error, snapshot.guidance);
     const rollout = snapshot.value;
-    const { ready, httpPorts: _httpPorts, ...status } = rollout;
-    const httpCheck = await verifyHttp(params, namespace, k8sClient.contextName, rollout);
+    const { ready, httpPorts: _httpPorts, labelSelector: _labelSelector, ...status } = rollout;
+    const httpCheck = await verifyHttp(params, namespace, k8sClient, rollout, signal);
+    signal?.throwIfAborted();
     const requiresHttp = checks.includes('health') && params.httpEndpoint !== undefined;
     const isSuccessful = ready && (!requiresHttp || httpCheck.status === 'pass');
     const healthStatus = { pass: 'healthy', fail: 'unhealthy', 'not-tested': 'unknown' } as const;

@@ -3,6 +3,7 @@ import { get } from 'node:http';
 import { createInterface } from 'node:readline';
 import { DEFAULT_TIMEOUTS } from '@/config/constants';
 import { extractErrorMessage } from '@/lib/errors';
+import type { KubernetesClient } from '@/infra/kubernetes/client';
 import { httpEndpointSchema, type VerifyDeployParams } from './schema';
 
 const MAX_STDERR_BYTES = 2048;
@@ -13,14 +14,19 @@ export interface HttpCheck {
   statusCode?: number;
   port?: number;
   path?: string;
+  podName?: string;
+  podUid?: string;
+  replicaSetUid?: string;
 }
 
 export async function checkPodHttp(
-  contextName: string,
+  context: KubernetesClient['portForwardContext'],
   namespace: string,
-  deployment: string,
+  podName: string,
   endpoint: NonNullable<VerifyDeployParams['httpEndpoint']>,
+  callerSignal?: AbortSignal,
 ): Promise<HttpCheck> {
+  callerSignal?.throwIfAborted();
   const parsed = httpEndpointSchema.safeParse(endpoint);
   if (!parsed.success)
     return { status: 'not-tested', message: 'Invalid application port or path.' };
@@ -28,19 +34,23 @@ export async function checkPodHttp(
   const { port, path } = parsed.data;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), DEFAULT_TIMEOUTS.healthCheck);
-  const { signal } = controller;
+  const signal = callerSignal
+    ? AbortSignal.any([controller.signal, callerSignal])
+    : controller.signal;
   const forward = spawn(
     'kubectl',
     [
-      `--context=${contextName}`,
+      `--context=${context.name}`,
+      `--server=${context.server}`,
       `--namespace=${namespace}`,
       'port-forward',
       '--address=127.0.0.1',
-      `deployment/${deployment}`,
+      `pod/${podName}`,
       `:${port}`,
     ],
     { stdio: ['ignore', 'pipe', 'pipe'], signal },
   );
+  const closed = new Promise<void>((resolve) => forward.once('close', () => resolve()));
   // Drain all stderr so kubectl cannot block on a full pipe; retain only a bounded prefix.
   const stderr = Buffer.alloc(MAX_STDERR_BYTES);
   let retained = 0;
@@ -87,6 +97,7 @@ export async function checkPodHttp(
       message: `Pod port-forward GET ${path} on port ${port} returned HTTP ${statusCode}.`,
     };
   } catch (error) {
+    callerSignal?.throwIfAborted();
     return {
       status: attempted ? 'fail' : 'not-tested',
       port,
@@ -96,6 +107,14 @@ export async function checkPodHttp(
   } finally {
     clearTimeout(timer);
     lines.close();
+    forward.stdout.destroy();
+    forward.stderr.destroy();
     controller.abort(); // Close both the tunnel and any pending HTTP request.
+    const forceKill = setTimeout(() => forward.kill('SIGKILL'), 500);
+    try {
+      await closed;
+    } finally {
+      clearTimeout(forceKill);
+    }
   }
 }
