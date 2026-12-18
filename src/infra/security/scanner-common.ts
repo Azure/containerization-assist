@@ -73,6 +73,15 @@ export const ScannerErrors = {
       resolution: `Verify image exists: docker image inspect ${shellQuote(imageId)}`,
     }),
 
+  coverageUnavailable: (scannerName: string, imageId: string, reason: string): Result<never> =>
+    Failure(`${scannerName} scan coverage unavailable: ${reason}`, {
+      message: reason,
+      hint: 'Uninspected packages cannot establish that an image is free of vulnerabilities',
+      resolution:
+        'Use scanner="trivy" or scanner="grype" with support for this image distribution and release, and ensure its package metadata is available',
+      details: { imageId },
+    }),
+
   /**
    * Create scan execution error
    */

@@ -70,7 +70,9 @@ export async function scanImageWithOSV(
   logScanStart(logger, 'OSV', 'api', imageId);
 
   try {
-    const packages = await extractPackagesFromImage(docker, imageId, logger);
+    const extraction = await extractPackagesFromImage(docker, imageId, logger);
+    if (!extraction.ok) return extraction;
+    const packages = extraction.value;
 
     logger.info(
       {
@@ -84,19 +86,11 @@ export async function scanImageWithOSV(
     );
 
     if (packages.length === 0) {
-      logger.warn({ imageId }, 'No packages found - returning empty scan result');
-      return Success({
+      return ScannerErrors.coverageUnavailable(
+        'OSV',
         imageId,
-        vulnerabilities: [],
-        totalVulnerabilities: 0,
-        criticalCount: 0,
-        highCount: 0,
-        mediumCount: 0,
-        lowCount: 0,
-        negligibleCount: 0,
-        unknownCount: 0,
-        scanDate: new Date(),
-      });
+        'No supported packages could be extracted; vulnerability coverage could not be established',
+      );
     }
 
     const vulnerabilityMap = await queryOSVBatch(packages, logger);
