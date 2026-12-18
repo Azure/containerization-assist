@@ -175,6 +175,7 @@ export function truncate(text: string, maxLength: number): string {
  * Vulnerability summary for formatVulnerabilities
  */
 export interface VulnerabilitySummary {
+  unknown?: number;
   critical: number;
   high: number;
   medium: number;
@@ -209,6 +210,7 @@ export function formatVulnerabilities(vulns: VulnerabilitySummary): string {
   if (vulns.medium > 0) {
     parts.push(`${vulns.medium} medium`);
   }
+  if (vulns.unknown) parts.push(`${vulns.unknown} unknown severity`);
 
   if (parts.length === 0) {
     return 'No significant vulnerabilities';

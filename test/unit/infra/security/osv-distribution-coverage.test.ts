@@ -5,6 +5,8 @@ import { basename, dirname, join, posix } from 'node:path';
 import pino from 'pino';
 import * as tar from 'tar';
 import { scanImage } from '@/tools/scan-image/tool';
+import { formatScanImageResult } from '@/sdk/formatters';
+import { formatScanImageNarrative } from '@/mcp/formatters/natural-language-formatters';
 import { osvRateLimiter, type OSVQueryBatch } from '@/infra/security/osv-scanner/osv-api';
 
 const mockContainer = {
@@ -34,6 +36,19 @@ const POM = `<project><dependencies><dependency>
 const logger = pino({ enabled: false });
 const realFetch = globalThis.fetch;
 
+// Relevant fields from https://api.osv.dev/v1/vulns/DLA-2492-1. No CVSS severity.
+const stretchAdvisory = {
+  id: 'DLA-2492-1',
+  summary: 'openssl - security update',
+  affected: [
+    {
+      package: { name: 'openssl', ecosystem: 'Debian:9' },
+      ranges: [{ type: 'ECOSYSTEM', events: [{ introduced: '0' }, { fixed: '1.1.0l-1~deb9u2' }] }],
+    },
+  ],
+};
+const stretchVersion = '1.1.0j-1~deb9u1';
+
 describe('scan-image OSV distribution coverage', () => {
   let directory: string;
   let queries: OSVQueryBatch['queries'];
@@ -51,7 +66,15 @@ describe('scan-image OSV distribution coverage', () => {
       if (url === 'https://api.osv.dev/v1/querybatch') {
         const batch = JSON.parse(String(init?.body)) as OSVQueryBatch;
         queries.push(...batch.queries);
-        return new Response(JSON.stringify({ results: batch.queries.map(() => ({})) }));
+        const results = batch.queries.map(({ package: pkg, version }) =>
+          pkg.name === 'openssl' && pkg.ecosystem === 'Debian:9' && version === stretchVersion
+            ? { vulns: [{ id: stretchAdvisory.id }] }
+            : {},
+        );
+        return Response.json({ results });
+      }
+      if (url === `https://api.osv.dev/v1/vulns/${stretchAdvisory.id}`) {
+        return Response.json(stretchAdvisory);
       }
       throw new Error(`Unexpected request: ${String(url)}`);
     });
@@ -161,6 +184,43 @@ describe('scan-image OSV distribution coverage', () => {
 
     expect(result.ok).toBe(true);
     expect(queries[0]?.package.ecosystem).toBe('Debian:12');
+  });
+
+  it('retains the Stretch advisory and withholds a HIGH gate pass without a severity', async () => {
+    const result = await scanFiles({
+      '/etc/os-release': { linkTarget: '../usr/lib/os-release' },
+      '/usr/lib/os-release': 'ID=debian\nVERSION_ID="9"\n',
+      '/var/lib/dpkg/status': DPKG_STATUS.replace('3.0.11-1', stretchVersion),
+    });
+    expect(queries).toEqual([
+      { package: { name: 'openssl', ecosystem: 'Debian:9' }, version: stretchVersion },
+    ]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toMatchObject({
+      success: true,
+      passed: false,
+      thresholdStatus: 'indeterminate',
+      vulnerabilities: { total: 1, unknown: 1, critical: 0, high: 0 },
+      vulnerabilityDetails: [
+        {
+          id: 'DLA-2492-1',
+          package: 'openssl',
+          version: stretchVersion,
+          severity: 'UNKNOWN',
+          fixedVersion: '1.1.0l-1~deb9u2',
+        },
+      ],
+    });
+    for (const text of [
+      result.value.summary,
+      formatScanImageNarrative(result.value),
+      formatScanImageResult(result.value),
+    ]) {
+      expect(text).toMatch(/unknown severity/i);
+      expect(text).toMatch(/review/i);
+      expect(text).not.toMatch(/no (significant )?vulnerabilities|image looks good/i);
+    }
   });
 
   it('reads the standard /etc/os-release symlink to vendor metadata', async () => {

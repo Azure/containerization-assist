@@ -4,6 +4,7 @@
  */
 
 import { TOOL_NAME } from '@/tools';
+import { scanImageToolDefinition } from '@/tools/scan-image/types';
 
 /**
  * Chain hints for tool workflow guidance
@@ -65,12 +66,7 @@ export const DEFAULT_CHAIN_HINTS: ChainHintsRegistry = {
       'Image push failed. Check registry credentials, network connectivity, and image tag format.',
   },
 
-  [TOOL_NAME.SCAN_IMAGE]: {
-    success:
-      'Security scan passed! Proceed with push-image to push to a registry, or continue with deployment preparation.',
-    failure:
-      'Security vulnerabilities detected. Review scan results and apply fixes before proceeding.',
-  },
+  [TOOL_NAME.SCAN_IMAGE]: scanImageToolDefinition.chainHints,
 
   [TOOL_NAME.GENERATE_GITHUB_WORKFLOW]: {
     success:

@@ -102,6 +102,8 @@ The built-in OSV integration reads Debian dpkg metadata, Alpine APK metadata, an
 
 Unsupported or unidentified OS packages, unavailable package metadata for an identified Debian/Alpine image, and zero extracted packages return a coverage error instead of a security pass. Maven dependencies do not override an OS coverage error. Images with only supported Maven metadata can still be scanned, but the result covers those extracted dependencies only, not arbitrary binaries or packaged JAR/WAR contents.
 
+A completed OSV scan preserves advisories without a usable CVSS score as `UNKNOWN`. If a known severity reaches the requested threshold, `thresholdStatus` is `failed`. If no known severity reaches it but an advisory has unknown severity, `thresholdStatus` is `indeterminate`. Both return `passed: false`; inspect the advisory details or rescan with Trivy or Grype before publishing. `success: true` means the scan completed.
+
 [OSV supports Ubuntu as a separate ecosystem](https://google.github.io/osv.dev/data/), but this integration does not implement its release and [source-package mapping](https://google.github.io/osv.dev/post-v1-ubuntu-binary-to-source/). Ubuntu images therefore return an explicit unsupported-coverage error. Use `scanner="trivy"` or `scanner="grype"` with support for the image's distribution and release.
 
 ---
