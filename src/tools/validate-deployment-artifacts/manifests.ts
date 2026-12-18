@@ -10,10 +10,15 @@ const object = z.record(z.string(), z.unknown());
 function optionalField<T extends z.ZodType>(schema: T): z.ZodType<z.output<T> | undefined> {
   return z.preprocess((value) => (value === null ? undefined : value), schema.optional());
 }
+// Kubernetes also treats the empty string as unset for these identity fields.
+const optionalName = z
+  .string()
+  .nullish()
+  .transform((value) => value || undefined);
 const metadata = z.object({
-  name: optionalField(text),
-  generateName: optionalField(text),
-  namespace: optionalField(text),
+  name: optionalName,
+  generateName: optionalName,
+  namespace: optionalName,
   labels: optionalField(stringMap),
   annotations: optionalField(stringMap),
 });
@@ -49,7 +54,7 @@ const pod = z.object({
     hostPID: optionalField(z.boolean()),
     hostIPC: optionalField(z.boolean()),
     securityContext: optionalField(security),
-    serviceAccountName: optionalField(text),
+    serviceAccountName: optionalName,
     affinity: optionalField(z.object({ podAntiAffinity: optionalField(object) })),
     topologySpreadConstraints: optionalField(z.array(object)),
   }),

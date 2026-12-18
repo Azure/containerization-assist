@@ -206,6 +206,34 @@ describe('rendered artifact validation', () => {
       )?.status,
     ).toBe('fail');
   });
+  it('compares known image evidence across groups even with incomplete inventory', async () => {
+    const mixed = {
+      ...pod,
+      spec: {
+        containers: [container, { name: 'other', image: 'other:v1' }],
+        ephemeralContainers: [{ name: 'debug', image: 'debug:v1' }],
+      },
+    };
+    const profile: Target = { ...target, nodeOperatingSystems: ['linux', 'windows'] };
+    const conflict = await check(mixed, profile, {
+      'app:latest': ['windows'],
+      'debug:v1': ['linux'],
+    });
+    expect(conflict).toContainEqual(
+      expect.objectContaining({
+        ruleId: 'workload.image-os-conflict',
+        field: '/spec/ephemeralContainers/0/image',
+        status: 'fail',
+      }),
+    );
+    const overlap = await check(mixed, profile, {
+      'app:latest': ['linux', 'windows'],
+      'debug:v1': ['linux'],
+    });
+    expect(overlap.filter((f) => f.category === 'platform')).toEqual([
+      expect.objectContaining({ field: '/spec/containers/1/image', status: 'unknown' }),
+    ]);
+  });
   it('resolves inherited PSS fields on the CronJob pod template', async () => {
     const cron = {
       apiVersion: 'batch/v1',
@@ -295,6 +323,8 @@ describe('rendered artifact validation', () => {
     stringify({ ...pod, spec: { ...pod.spec, initContainers: [null] } }),
     stringify({ ...pod, spec: { ...pod.spec, topologySpreadConstraints: [null] } }),
     stringify({ ...pod, metadata: { name: 'web', labels: { app: null } } }),
+    stringify({ ...pod, metadata: { name: '', generateName: '' } }),
+    stringify({ ...pod, spec: { containers: [{ ...container, name: '' }] } }),
     stringify({ apiVersion: 'v1', kind: 'List', items: [pod, 42] }),
   ])('returns failure for invalid bundle %#', async (renderedYaml) => {
     expect((await validateDeploymentArtifacts({ target, renderedYaml })).ok).toBe(false);

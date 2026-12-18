@@ -19,6 +19,7 @@ import {
 } from './orchestrator-types';
 import type { Logger } from 'pino';
 import type { Tool } from '@/types/tool';
+import { TOOL_NAME } from '@/tools/shared/toolDefinition';
 import { createStandardizedToolTracker } from '@/lib/tool-helpers';
 import { logToolExecution, createToolLogEntry } from '@/lib/tool-logger';
 import { loadAndMergeRegoPolicies, type RegoEvaluator } from '@/config/policy-rego';
@@ -410,6 +411,7 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
     const policiesChanged = fingerprint !== cachedPolicyFingerprint;
 
     if (policiesChanged) {
+      const thisGeneration = ++policyLoadGeneration;
       // Reset cached state so we reload
       if (policyCache) {
         policyCache.close();
@@ -432,8 +434,6 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
           },
           'Policy files changed, reloading...',
         );
-
-        const thisGeneration = ++policyLoadGeneration;
 
         policyLoadPromise = (async () => {
           try {
@@ -464,8 +464,10 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
             }
           } catch (error) {
             // Reset fingerprint to allow retry on next execution
-            cachedPolicyFingerprint = undefined;
-            policyLoadPromise = undefined;
+            if (thisGeneration === policyLoadGeneration) {
+              cachedPolicyFingerprint = undefined;
+              policyLoadPromise = undefined;
+            }
 
             logger.error({ error }, 'Failed to load policies - will retry on next tool execution');
             throw error;
@@ -482,6 +484,18 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
       logger.warn('Policy loading failed, continuing tool execution without policies');
     }
 
+    // A pre-apply validator must not present an unevaluated policy set as clean.
+    // Another request may also have superseded this workspace's load while we awaited it.
+    if (
+      toolName === TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS &&
+      policyPaths.length &&
+      (!policyCache || cachedPolicyFingerprint !== fingerprint)
+    ) {
+      return Failure(
+        'Configured organizational policies could not be loaded for this workspace. Check the policy configuration and OPA availability, then retry validation before apply.',
+      );
+    }
+
     return await executeWithOrchestration(
       tool,
       request,
@@ -491,7 +505,7 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
         config,
         ...(server && { server }),
       },
-      policyCache,
+      policyPaths.length ? policyCache : undefined,
     );
   }
 

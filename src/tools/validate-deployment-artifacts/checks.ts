@@ -49,15 +49,11 @@ function assignmentStatus(assignment: Assignment, ns: string, target: Target): S
 
 function osCheck(
   workloadOS: string | undefined,
-  image: string,
-  input: ArtifactInput,
+  available: readonly string[] | undefined,
+  observed: readonly string[] | undefined,
   field: string,
   report: Report,
 ): void {
-  const { target } = input;
-  const available = target.sku === 'Automatic' ? ['linux'] : target.nodeOperatingSystems;
-  const inventory = input.imageOperatingSystems;
-  const observed = inventory && Object.hasOwn(inventory, image) ? inventory[image] : undefined;
   if (observed && workloadOS && !observed.some((os) => os === workloadOS)) {
     report(
       'image.workload-os',
@@ -382,11 +378,31 @@ export function checkPod(
       'Restricted disallows an explicit false pod runAsNonRoot.',
     );
   }
+  // Every image in a Pod must run on the same node. Missing image evidence
+  // does not invalidate a conflict already established by the known images.
+  let commonImageOS: string[] = ['linux', 'windows'];
+  const inventory = input.imageOperatingSystems;
   for (const group of ['containers', 'initContainers', 'ephemeralContainers'] as const) {
     for (const [index, c] of (spec[group] ?? []).entries()) {
       const field = `${base}/${group}/${index}`;
       checkImage(c, `${field}/image`, input, ns, report);
-      osCheck(workloadOS, c.image, input, `${field}/image`, report);
+      const observed =
+        inventory && Object.hasOwn(inventory, c.image) ? inventory[c.image] : undefined;
+      osCheck(workloadOS, available, observed, `${field}/image`, report);
+      if (observed && commonImageOS.length) {
+        const remaining = observed.filter((os) => commonImageOS.includes(os));
+        if (!remaining.length) {
+          report(
+            'workload.image-os-conflict',
+            'platform',
+            'fail',
+            `${field}/image`,
+            `Image ${c.image} supports [${observed}]; preceding images require [${commonImageOS}]. No node OS can run the whole Pod.`,
+            images,
+          );
+        }
+        commonImageOS = remaining;
+      }
       checkContainerSecurity(c, field, spec, restricted, security);
       if (group === 'containers') {
         checkProbes(c, field, ns, target, report);
