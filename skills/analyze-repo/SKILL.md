@@ -77,6 +77,7 @@ unset — do not invent.
 
 For Maven, reread the complete packaging/build sections if the scan was truncated.
 The parser supports literal final names and `${project.artifactId}` / `${project.version}`.
+Include any classifier configured on the Maven WAR plugin or its `default-war` execution.
 If other expressions, inherited build settings or active profiles affect the filename,
 confirm the effective POM/build output instead of inventing an artifact name.
 A WAR filename does not imply `java -jar`: inspect servlet APIs, application-server
@@ -203,6 +204,7 @@ Use these exact headings:
 - **Language:** <language> <languageVersion if present>
 - **Framework:** <framework name + version, or "none detected">
 - **Build system:** <buildSystem.type> (<languageVersion>)
+- **Packaging:** <if detected, e.g. `war`, `jar`, or `pom`>
 - **Entry point:** <entryPoint or "not detected">
 
 ### Dependencies of note

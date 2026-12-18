@@ -71,6 +71,14 @@ describe('Maven deployment artifacts', () => {
     ['<packaging>war</packaging>', 'orders-1.0.war', 'war'],
     ['', 'orders-1.0.jar', 'jar'],
     ['<build><finalName>service</finalName></build>', 'service.jar', 'jar'],
+    [
+      `<packaging>war</packaging><build><plugins><plugin><artifactId>maven-war-plugin</artifactId>
+        <configuration><classifier>global</classifier></configuration>
+        <executions><execution><id>default-war</id><configuration><classifier>web</classifier></configuration></execution></executions>
+      </plugin></plugins></build>`,
+      'orders-1.0-web.war',
+      'war',
+    ],
     ['<packaging>pom</packaging><modules><module>web</module></modules>', undefined, 'pom'],
     [
       '<packaging>war</packaging><build><finalName>${release.name}</finalName></build>',

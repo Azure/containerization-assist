@@ -34,6 +34,9 @@ This skill needs `language`, `framework`, `detectedDependencies`, and
 from earlier in this conversation, follow the `analyze-repo` skill against
 `<modulePath>` first, then come back.
 
+If the selected module has Maven `pom` packaging, select a deployable application
+module before planning a runtime Dockerfile.
+
 ## Decision: generate or enhance?
 
 1. Check if `<modulePath>/Dockerfile` exists.

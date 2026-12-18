@@ -158,16 +158,34 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
       'project.artifactId': artifactId,
       'project.version': version,
     };
-    const finalName = (
-      project.build?.[0]?.finalName?.[0]?.trim() || `${artifactId}-${version}`
-    ).replace(
+    const build = project.build?.[0];
+    const finalName = build?.finalName?.[0]?.trim() || `${artifactId}-${version}`;
+    // The WAR plugin appends its classifier to finalName, preserving a leading dash.
+    let classifier = '';
+    if (packaging === 'war') {
+      const warPlugin = build?.plugins?.[0]?.plugin?.find(
+        (plugin: { groupId?: string[]; artifactId?: string[] }) =>
+          (plugin.groupId?.[0] ?? 'org.apache.maven.plugins') === 'org.apache.maven.plugins' &&
+          plugin.artifactId?.[0] === 'maven-war-plugin',
+      );
+      const defaultExecution = warPlugin?.executions?.[0]?.execution?.find(
+        (execution: { id?: string[] }) => execution.id?.[0] === 'default-war',
+      );
+      classifier = (
+        defaultExecution?.configuration?.[0]?.classifier?.[0] ??
+        warPlugin?.configuration?.[0]?.classifier?.[0] ??
+        ''
+      ).trim();
+    }
+    const suffix = classifier && !classifier.startsWith('-') ? `-${classifier}` : classifier;
+    const artifactName = `${finalName}${suffix}`.replace(
       /\$\{(project\.artifactId|project\.version)\}/g,
       (expression: string, key: string) => artifactProperties[key] ?? expression,
     );
     // Unresolved Maven expressions require an effective POM, not a guessed filename.
     const entryPoint =
-      ['jar', 'war', 'ear'].includes(packaging) && !finalName.includes('${')
-        ? `${finalName}.${packaging}`
+      ['jar', 'war', 'ear'].includes(packaging) && !artifactName.includes('${')
+        ? `${artifactName}.${packaging}`
         : undefined;
 
     const result: ParsedConfig = {

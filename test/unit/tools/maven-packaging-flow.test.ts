@@ -3,6 +3,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLogger } from '@/lib/logger';
 import { createToolContext } from '@/mcp/context';
+import {
+  formatAnalyzeRepoNarrative,
+  formatDockerfilePlanNarrative,
+} from '@/mcp/formatters/natural-language-formatters';
+import { resultFormatters } from '@/sdk/formatters';
 import analyzeRepo from '@/tools/analyze-repo/tool';
 import { analyzeRepoSchema, type ModuleInfo } from '@/tools/analyze-repo/schema';
 import generateDockerfile from '@/tools/generate-dockerfile/tool';
@@ -84,6 +89,21 @@ describe('Maven analysis to Dockerfile planning', () => {
         buildSystems: [{ type: 'maven', languageVersion: '1.8' }],
       });
       expect(params.detectedDependencies).toContain('javax.servlet:javax.servlet-api');
+      expect(plan.recommendations.baseImages).toEqual([]);
+      expect(plan.recommendations.bestPractices).toContainEqual(
+        expect.objectContaining({
+          category: 'runtime',
+          recommendation: expect.stringContaining('Tomcat 9'),
+        }),
+      );
+      for (const prose of [
+        formatDockerfilePlanNarrative(plan),
+        resultFormatters.generateDockerfile(plan),
+      ]) {
+        expect(prose).toContain('legacy-app.war');
+        expect(prose).toContain('compatible external application server');
+        expect(prose).not.toMatch(/1\.8-azurelinux|Java 25|1\.8-jdk-alpine/);
+      }
       expect(plan.repositoryInfo).toMatchObject({
         packaging: 'war',
         entryPoint: module.entryPoint,
@@ -102,6 +122,33 @@ describe('Maven analysis to Dockerfile planning', () => {
       expect(plan.nextAction.instruction).toContain('ownership matching the runtime user');
       if (existing) {
         expect(plan.existingDockerfile?.analysis.baseImages).toEqual(['tomcat:9-jdk8']);
+      }
+    },
+  );
+
+  it.each([
+    ['web', 'orders-web.war'],
+    ['-web', 'orders-web.war'],
+    ['${deployment.flavor}', undefined],
+  ])(
+    'reports WAR packaging in public analysis prose with classifier %s',
+    async (classifier, filename) => {
+      await fs.writeFile(
+        path.join(repositoryPath, 'pom.xml'),
+        `<project><artifactId>orders</artifactId><version>1.0</version><packaging>war</packaging>
+      <build><finalName>orders</finalName><plugins><plugin><artifactId>maven-war-plugin</artifactId>
+      <configuration><classifier>${classifier}</classifier></configuration></plugin></plugins></build></project>`,
+      );
+      const result = await analyzeRepo.handler({ repositoryPath }, context);
+      if (!result.ok) throw new Error(result.error);
+      expect(result.value.modules?.[0]?.entryPoint).toBe(filename);
+      for (const prose of [
+        formatAnalyzeRepoNarrative(result.value),
+        resultFormatters.analyzeRepo(result.value),
+      ]) {
+        expect(prose).toContain('Packaging: war');
+        if (filename) expect(prose).toContain(filename);
+        else expect(prose).not.toContain('Entry Point:');
       }
     },
   );
@@ -170,6 +217,20 @@ describe('Maven analysis to Dockerfile planning', () => {
     const aggregator = modules.find((module) => module.modulePath === repositoryPath);
     expect(aggregator).toMatchObject({ packaging: 'pom' });
     expect(aggregator?.entryPoint).toBeUndefined();
+    const result = await generateDockerfile.handler(
+      generateDockerfileSchema.parse({
+        repositoryPath,
+        modulePath: aggregator?.modulePath,
+        packaging: aggregator?.packaging,
+        environment: 'production',
+        targetPlatform: 'linux/amd64',
+      }),
+      context,
+    );
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('Select a deployable module'),
+    });
     expect(modules.find((module) => module.packaging === 'war')?.entryPoint).toBe('legacy-app.war');
   });
 });

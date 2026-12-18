@@ -446,6 +446,24 @@ function createBaseImageRecommendation(
   };
 }
 
+const categorizeSnippet = createSimpleCategorizer<DockerfileCategory>({
+  baseImages: (s) =>
+    Boolean(
+      s.tags?.includes('base-image') ||
+      s.tags?.includes('registry') ||
+      s.tags?.includes('official') ||
+      s.tags?.includes('distroless') ||
+      (s.tags?.includes('build-stage') && s.tags?.includes('build-tool')) ||
+      s.text.toLowerCase().includes('base image'),
+    ),
+  security: (s) => s.category === 'security' || Boolean(s.tags?.includes('security')),
+  optimization: (s) =>
+    Boolean(
+      s.tags?.includes('optimization') || s.tags?.includes('caching') || s.tags?.includes('size'),
+    ),
+  bestPractices: () => true,
+});
+
 const runPattern = createKnowledgeTool<
   ExtendedDockerfileParams,
   DockerfilePlan,
@@ -468,25 +486,19 @@ const runPattern = createKnowledgeTool<
   },
   categorization: {
     categoryNames: ['baseImages', 'security', 'optimization', 'bestPractices'] as const,
-    categorize: createSimpleCategorizer<DockerfileCategory>({
-      baseImages: (s) =>
-        Boolean(
-          s.tags?.includes('base-image') ||
-          s.tags?.includes('registry') ||
-          s.tags?.includes('official') ||
-          s.tags?.includes('distroless') ||
-          (s.tags?.includes('build-stage') && s.tags?.includes('build-tool')) ||
-          s.text.toLowerCase().includes('base image'),
-        ),
-      security: (s) => s.category === 'security' || Boolean(s.tags?.includes('security')),
-      optimization: (s) =>
-        Boolean(
-          s.tags?.includes('optimization') ||
-          s.tags?.includes('caching') ||
-          s.tags?.includes('size'),
-        ),
-      bestPractices: () => true, // Catch remaining snippets as best practices
-    }),
+    categorize: (snippet, input) => {
+      const categories = categorizeSnippet(snippet);
+      // The Java catalog assumes a standalone JVM. Keep runtime-neutral advice until
+      // the WAR's application server and compatible image have been established.
+      if (
+        input?.packaging === 'war' &&
+        (categories.includes('baseImages') ||
+          snippet.tags?.includes('java') ||
+          /\bFROM\s+\S+:\S+/.test(snippet.text))
+      )
+        return [];
+      return categories;
+    },
   },
   rules: {
     applyRules: (input) => {
@@ -630,15 +642,28 @@ const runPattern = createKnowledgeTool<
       }
 
       const packagingInstruction =
-        language === 'java' && input.packaging === 'war'
+        input.packaging === 'war'
           ? ` This application produces a WAR${input.entryPoint ? ` (${input.entryPoint})` : ''}. Confirm build.finalName, the build output directory and deployment context path. For a traditional WAR, use a compatible external application server; generic JVM images and executable-JAR examples alone are insufficient. Use java -jar only when executable WAR support is confirmed in the build. Match javax.servlet versus jakarta.servlet, the servlet API level and the required Java version; Tomcat 9 supports javax.servlet, while Jakarta WARs need a compatible Jakarta server. Plain Tomcat does not supply full Java EE services. Preserve the application's Java/framework/server requirements rather than upgrading them to fit a base image. Preserve the context path (do not rename to ROOT.war unless intended), run the server in the foreground (for Tomcat, catalina.sh run), and provide writable work/temp/log and deployment directories as needed with ownership matching the runtime user, including when the root filesystem is read-only.`
           : '';
+
+      if (packagingInstruction) {
+        bestPracticeMatches.unshift({
+          id: 'maven-war-runtime',
+          category: 'runtime',
+          recommendation:
+            'Choose a published application-server image compatible with the deployment descriptor, servlet API and Java version. For a servlet-only javax application, consider Tomcat 9; for full Java EE/Jakarta EE, select a server implementing the required profile. Confirm the image tag before writing FROM.',
+          matchScore: 100,
+        });
+      }
+      const recommendedItems = packagingInstruction
+        ? 'security considerations, optimizations, and best practices'
+        : 'base images, security considerations, optimizations, and best practices';
 
       // Build nextAction directive
       const nextAction: ToolNextAction = existingDockerfile
         ? {
             action: 'update-files',
-            instruction: `Update the existing Dockerfile at ${relativeDockerfilePath} by applying the enhancement recommendations. Preserve the items listed in existingDockerfile.guidance.preserve, make improvements from existingDockerfile.guidance.improve, and add missing features from existingDockerfile.guidance.addMissing. Use the base images, security considerations, optimizations, and best practices from recommendations. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
+            instruction: `Update the existing Dockerfile at ${relativeDockerfilePath} by applying the enhancement recommendations. Preserve the items listed in existingDockerfile.guidance.preserve, make improvements from existingDockerfile.guidance.improve, and add missing features from existingDockerfile.guidance.addMissing. Use the ${recommendedItems} from recommendations. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
             files: [
               {
                 path: relativeDockerfilePath,
@@ -648,7 +673,7 @@ const runPattern = createKnowledgeTool<
           }
         : {
             action: 'create-files',
-            instruction: `Create a new Dockerfile at ${relativeDockerfilePath} using the base images, security considerations, optimizations, and best practices from recommendations. Follow the ${rules.buildStrategy.multistage ? 'multi-stage' : 'single-stage'} build strategy described in recommendations.buildStrategy. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
+            instruction: `Create a new Dockerfile at ${relativeDockerfilePath} using the ${recommendedItems} from recommendations. Follow the ${rules.buildStrategy.multistage ? 'multi-stage' : 'single-stage'} build strategy described in recommendations.buildStrategy. Include the LABEL instruction from attributionLabels.labels for version tracking.${envVarInstruction}${packagingInstruction}`,
             files: [
               {
                 path: relativeDockerfilePath,
@@ -918,6 +943,18 @@ async function handleGenerateDockerfile(
     mustBeDirectory: true,
   });
   if (!pathResult.ok) return pathResult;
+
+  if (input.packaging === 'pom') {
+    return Failure(
+      'Maven POM packaging has no runtime artifact. Select a deployable module instead.',
+      {
+        message: 'Cannot plan a runtime Dockerfile for a POM-only module',
+        hint: 'Parent and aggregator POMs describe builds rather than deployable applications.',
+        resolution:
+          'Use analyze-repo to select the application module and forward its modulePath and packaging.',
+      },
+    );
+  }
 
   // Check for existing Dockerfile in the repository path or module path
   const targetPath = input.modulePath || path;
