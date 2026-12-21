@@ -58,6 +58,7 @@ interface TestCase {
     medium?: { min: number; max?: number };
   };
   shouldPassThreshold: boolean;
+  expectedAdvisory?: { id: string; package: string; version: string };
   scanner: 'trivy' | 'snyk' | 'grype' | 'osv';
   description: string;
 }
@@ -69,11 +70,15 @@ interface TestResult {
   name: string;
   passed: boolean;
   message: string;
+  thresholdStatus?: string;
   vulnerabilities?: {
     critical: number;
     high: number;
     medium: number;
     low: number;
+    unknown: number;
+    negligible: number;
+    total: number;
   };
   duration?: number;
 }
@@ -88,17 +93,18 @@ interface TestResult {
  * - .NET 8 Alpine: Current LTS - may accumulate CVEs over time
  * - Scratch: Empty image - guaranteed zero vulnerabilities
  */
+const OPENJDK_IMAGE =
+  'openjdk:8u181-jdk@sha256:ecc5e6f4a47bf3b37a7272d2a4ba0ec0f6cad5c21624a51ead16a14b02b051aa';
 const TEST_CASES: TestCase[] = [
   {
     name: 'OSV Java OpenJDK 8 with Known CVEs',
-    pullImage: 'openjdk:8u181-jdk',
+    pullImage: OPENJDK_IMAGE,
     localTag: 'test-scan:java-vulns',
-    expectedSeverities: {
-      // OpenJDK 8u181 (2018) + Debian stretch = many CVEs
-      critical: { min: 1 }, // At least 1 critical (OpenSSL, glibc, etc.)
-      high: { min: 5 }, // At least 5 high severity
-    },
-    shouldPassThreshold: false, // Should fail HIGH threshold
+    // The pinned Linux/amd64 image contains this Debian 9 package. OSV's
+    // Stretch advisory has no CVSS score; unscoped Debian counts aren't a baseline.
+    expectedAdvisory: { id: 'DLA-2492-1', package: 'openssl', version: '1.1.0j-1~deb9u1' },
+    expectedSeverities: {},
+    shouldPassThreshold: false,
     scanner: 'osv',
     description: 'Tests detection of Java base image CVEs (OpenJDK 8u181 from 2018)',
   },
@@ -123,7 +129,7 @@ const TEST_CASES: TestCase[] = [
   },
   {
     name: 'Java OpenJDK 8 with Known CVEs',
-    pullImage: 'openjdk:8u181-jdk',
+    pullImage: OPENJDK_IMAGE,
     localTag: 'test-scan:java-vulns',
     expectedSeverities: {
       // OpenJDK 8u181 (2018) + Debian stretch = many CVEs
@@ -500,6 +506,10 @@ async function main() {
       console.log(`        - High: ${vulns.high}`);
       console.log(`        - Medium: ${vulns.medium}`);
       console.log(`        - Low: ${vulns.low}`);
+      console.log(`        - Negligible: ${vulns.negligible}`);
+      console.log(`        - Unknown: ${vulns.unknown}`);
+      console.log(`        - Total: ${vulns.total}`);
+      console.log(`      Threshold: ${scanResult.thresholdStatus}`);
 
       const shouldValidateSeverityCounts = testCase.validateSeverityCounts ?? true;
       const shouldValidateThresholdBehavior = testCase.validateThresholdBehavior ?? true;
@@ -513,6 +523,20 @@ async function main() {
             low: vulns.low,
           })
         : { passed: true, messages: [] as string[] };
+
+      const expected = testCase.expectedAdvisory;
+      if (
+        expected &&
+        !scanResult.vulnerabilityDetails?.some(
+          (finding) =>
+            finding.id === expected.id &&
+            finding.package === expected.package &&
+            finding.version === expected.version,
+        )
+      ) {
+        validation.passed = false;
+        validation.messages.push(`Expected ${expected.id} for ${expected.package}@${expected.version}`);
+      }
 
       // Validate threshold enforcement behavior
       if (shouldValidateThresholdBehavior) {
@@ -539,12 +563,8 @@ async function main() {
           name: testCase.name,
           passed: true,
           message: 'All validations passed',
-          vulnerabilities: {
-            critical: vulns.critical,
-            high: vulns.high,
-            medium: vulns.medium,
-            low: vulns.low,
-          },
+          thresholdStatus: scanResult.thresholdStatus,
+          vulnerabilities: vulns,
           duration,
         });
         passCount++;
@@ -557,12 +577,8 @@ async function main() {
           name: testCase.name,
           passed: false,
           message: validation.messages.join('; '),
-          vulnerabilities: {
-            critical: vulns.critical,
-            high: vulns.high,
-            medium: vulns.medium,
-            low: vulns.low,
-          },
+          thresholdStatus: scanResult.thresholdStatus,
+          vulnerabilities: vulns,
           duration,
         });
         failCount++;
@@ -622,6 +638,7 @@ async function main() {
       name: r.name,
       passed: r.passed,
       message: r.message,
+      thresholdStatus: r.thresholdStatus,
       vulnerabilities: r.vulnerabilities,
       durationMs: r.duration,
     })),

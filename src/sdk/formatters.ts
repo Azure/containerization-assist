@@ -426,6 +426,8 @@ function formatScanImageResultProse(
     if (counts.high) countItems.push(`**High**: ${counts.high}`);
     if (counts.medium) countItems.push(`**Medium**: ${counts.medium}`);
     if (counts.low) countItems.push(`**Low**: ${counts.low}`);
+    if (counts.unknown) countItems.push(`**Unknown**: ${counts.unknown}`);
+    if (counts.negligible) countItems.push(`**Negligible**: ${counts.negligible}`);
 
     if (countItems.length > 0) {
       sections.push(formatSection('Vulnerability Counts', countItems.join(' | ')));
@@ -444,15 +446,13 @@ function formatScanImageResultProse(
   }
 
   if (opts.includeSuggestedNext) {
-    const hasIssues = result.vulnerabilities?.critical || result.vulnerabilities?.high;
-    sections.push(
-      formatSection(
-        'Suggested Next Step',
-        hasIssues
-          ? 'Address critical/high vulnerabilities using `fix_dockerfile`, then rebuild.'
-          : 'Image looks good! Use `tag_image` and `push_image` to publish.',
-      ),
-    );
+    let nextStep = 'Image looks good! Use `tag_image` and `push_image` to publish.';
+    if (result.thresholdStatus === 'indeterminate') {
+      nextStep = 'Review the unscored advisories or rescan with Trivy or Grype before publishing.';
+    } else if (!result.passed) {
+      nextStep = 'Address findings at or above the configured threshold, then rebuild and rescan.';
+    }
+    sections.push(formatSection('Suggested Next Step', nextStep));
   }
 
   return sections.join('\n');
