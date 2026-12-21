@@ -268,6 +268,30 @@ describe('formatOutput', () => {
   });
 
   describe('NATURAL_LANGUAGE format with type detection', () => {
+    it('includes rollout evidence when verify-deploy omits optional pod details', () => {
+      const output = formatOutput(
+        {
+          deploymentName: 'app',
+          namespace: 'prod',
+          ready: true,
+          summary: 'Rollout ready.',
+          status: {
+            generation: 3,
+            observedGeneration: 3,
+            revision: '2',
+            updatedReplicas: 1,
+            availableReplicas: 1,
+            readyReplicas: 1,
+            totalReplicas: 1,
+          },
+          healthCheck: { status: 'unknown', message: 'HTTP not tested.' },
+          httpCheck: { status: 'not-tested' },
+        },
+        OUTPUTFORMAT.NATURAL_LANGUAGE,
+      );
+      expect(output).toContain('generation 3 (observed 3), revision 2');
+      expect(output).toContain('NOT-TESTED');
+    });
     it('detects and formats scan-image results', () => {
       const scanResult = {
         summary: '✅ Scan passed',

@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pilot857-petclinic
+  annotations:
+    com.azure.containerizationassist/version: "1.6.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: pilot857-petclinic }
+  template:
+    metadata:
+      labels: { app: pilot857-petclinic }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/os: linux, kubernetes.io/arch: amd64 }
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: petclinic
+          image: pilot857/petclinic:72f5a82
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          ports: [{ name: http, containerPort: 8080 }]
+          readinessProbe:
+            httpGet: { path: /owners/find, port: http }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 768Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pilot857-petclinic
+  annotations:
+    com.azure.containerizationassist/version: "1.6.0"
+spec:
+  type: ClusterIP
+  selector: { app: pilot857-petclinic }
+  ports: [{ name: http, port: 80, targetPort: http }]

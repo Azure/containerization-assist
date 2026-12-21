@@ -705,7 +705,7 @@ function formatVerifyDeployResultProse(
     sections.push(
       formatSection(
         'Deployment Verification',
-        result.ready ? '✅ Deployment is healthy' : '❌ Deployment has issues',
+        result.ready ? '✅ Deployment rollout ready' : '❌ Deployment rollout not ready',
       ),
     );
   }
@@ -736,7 +736,7 @@ function formatVerifyDeployResultProse(
     sections.push(
       formatSection(
         'Health Check',
-        `**Status**: ${result.healthCheck.status}\n${result.healthCheck.message}`,
+        `**Status**: ${result.httpCheck?.status ?? result.healthCheck.status}\n${result.healthCheck.message}`,
       ),
     );
   }

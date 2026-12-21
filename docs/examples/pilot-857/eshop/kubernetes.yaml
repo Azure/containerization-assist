@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pilot857-eshop
+  annotations:
+    com.azure.containerizationassist/version: "1.6.0"
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: pilot857-eshop }
+  template:
+    metadata:
+      labels: { app: pilot857-eshop }
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector: { kubernetes.io/os: linux, kubernetes.io/arch: amd64 }
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: eshop
+          image: pilot857/eshop:3bf1454
+          imagePullPolicy: Never
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          ports: [{ name: http, containerPort: 5106 }]
+          readinessProbe:
+            httpGet: { path: /, port: http }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: pilot857-eshop
+  annotations:
+    com.azure.containerizationassist/version: "1.6.0"
+spec:
+  type: ClusterIP
+  selector: { app: pilot857-eshop }
+  ports: [{ name: http, port: 80, targetPort: http }]
