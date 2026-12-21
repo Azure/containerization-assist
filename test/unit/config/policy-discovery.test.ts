@@ -186,7 +186,6 @@ describe('Policy Discovery', () => {
 
       expect(policies).toEqual([]);
     });
-
   });
 
   describe('discoverUserPolicies (deprecated)', () => {
@@ -270,6 +269,13 @@ describe('Policy Discovery', () => {
       const policies = discoverCustomPolicies(file, logger);
 
       expect(policies).toEqual([file]);
+    });
+
+    it('surfaces incomplete discovery when readable custom policy files are required', () => {
+      const custom = join(testDir, 'custom');
+      mkdirSync(join(custom, 'invalid.rego'), { recursive: true });
+      writeFileSync(join(custom, 'valid.rego'), 'package example');
+      expect(() => discoverCustomPolicies(custom, logger, true)).toThrow('Not a policy file');
     });
   });
 

@@ -353,6 +353,38 @@ describe('rendered artifact validation', () => {
       ]),
     );
   });
+  it('validates the registry, every repository component, and tag/digest together', async () => {
+    const invalid = [
+      'example.com/MyApp:v1',
+      'https://example.com/app:v1',
+      '-app:v1',
+      'team//app:v1',
+      'reg:port/app',
+      '[:::]:5000/app',
+      'bad-.example/app',
+      'team/app___name',
+      'app:v1:extra',
+      'app:',
+      'app@sha256:abcd',
+      `app@sha512:${'a'.repeat(64)}`,
+      'a'.repeat(256),
+    ];
+    const valid = [
+      'app',
+      'my_team/app',
+      'team/a__b--c.d:Release_2',
+      'localhost:5000/nested/team/app',
+      `[2001:db8::1]:5000/team/app@sha256:${'a'.repeat(64)}`,
+      `REG.example/app:v2@sha512:${'b'.repeat(128)}`,
+    ];
+    const findings = await check({
+      ...pod,
+      spec: { containers: [...invalid, ...valid].map((image, i) => ({ name: `app-${i}`, image })) },
+    });
+    expect(findings.filter((f) => f.ruleId === 'image.reference').map((f) => f.field)).toEqual(
+      invalid.map((_, i) => `/spec/containers/${i}/image`),
+    );
+  });
   it('registers the same tool and evaluates configured organization policy on the exact input', async () => {
     expect(ALL_TOOLS).toContain(validator);
     const evaluate = jest.fn(async () => ({

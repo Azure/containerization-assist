@@ -1,4 +1,5 @@
 import type { ArtifactFinding, ArtifactInput } from './schema';
+import { isIPv6 } from 'node:net';
 import type { Container, Pod, Resource } from './manifests';
 
 const safeguards = 'https://learn.microsoft.com/azure/aks/deployment-safeguards';
@@ -86,6 +87,39 @@ function osCheck(
   }
 }
 
+// Registry and repository components follow distribution/reference's Docker grammar.
+// Ports (including bracketed IPv6) belong to the registry; tags follow the last slash.
+function validRepository(name: string): boolean {
+  const parts = name.split('/');
+  const first = parts[0] ?? '';
+  const hasRegistry = parts.length > 1 && (first === 'localhost' || /[.:A-Z]/.test(first));
+  if (hasRegistry) {
+    parts.shift();
+    if (first.startsWith('[')) {
+      const address = /^\[([a-fA-F0-9:]+)\](?::[0-9]+)?$/.exec(first)?.[1];
+      if (!address || !isIPv6(address)) return false;
+    } else {
+      const [host, port, extra] = first.split(':');
+      if (extra !== undefined || (port !== undefined && !/^\d+$/.test(port))) return false;
+      if (
+        !host?.split('.').every((label) => /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label))
+      )
+        return false;
+    }
+  }
+  const dockerHub = !hasRegistry || first === 'docker.io' || first === 'index.docker.io';
+  const prefix = dockerHub && parts.length === 1 ? 'library/' : '';
+  return (
+    prefix.length + parts.join('/').length <= 255 &&
+    parts.every((part) => /^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$/.test(part))
+  );
+}
+
+function validDigest(digest: string): boolean {
+  // Encodings accepted by Docker's go-digest parser.
+  return /^(?:sha256:[a-f0-9]{64}|sha384:[a-f0-9]{96}|sha512:[a-f0-9]{128})$/.test(digest);
+}
+
 function checkImage(
   c: Container,
   field: string,
@@ -106,16 +140,17 @@ function checkImage(
     );
   }
   const [repositoryAndTag = '', digest, extra] = c.image.split('@');
-  const leaf = repositoryAndTag.slice(repositoryAndTag.lastIndexOf('/') + 1);
-  const [repository, tag, extraTag] = leaf.split(':');
+  const colon = repositoryAndTag.lastIndexOf(':');
+  const tagged = colon > repositoryAndTag.lastIndexOf('/');
+  const repository = tagged ? repositoryAndTag.slice(0, colon) : repositoryAndTag;
+  const tag = tagged ? repositoryAndTag.slice(colon + 1) : undefined;
   if (
-    !repository ||
+    !validRepository(repository) ||
+    /^[a-f0-9]{64}$/.test(c.image) ||
     /\s/.test(c.image) ||
-    extraTag !== undefined ||
     extra !== undefined ||
     (tag !== undefined && !/^[\w][\w.-]{0,127}$/.test(tag)) ||
-    (digest !== undefined && !/^[a-zA-Z][a-zA-Z0-9_+.-]*:[A-Za-z0-9=_-]+$/.test(digest)) ||
-    (digest?.startsWith('sha256:') && !/^sha256:[0-9a-f]{64}$/.test(digest))
+    (digest !== undefined && !validDigest(digest))
   ) {
     report(
       'image.reference',

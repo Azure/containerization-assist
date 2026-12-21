@@ -10,7 +10,7 @@ import { getModuleUrl } from '@/lib/module-url';
 import { resolveModulePaths } from '@/lib/module-path-resolver';
 import { createToolContext, type ToolContext, type ContextOptions } from '@/mcp/context';
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
-import { ERROR_MESSAGES } from '@/lib/errors';
+import { ERROR_MESSAGES, extractErrorMessage } from '@/lib/errors';
 import {
   type ToolOrchestrator,
   type OrchestratorConfig,
@@ -23,7 +23,7 @@ import { TOOL_NAME } from '@/tools/shared/toolDefinition';
 import { createStandardizedToolTracker } from '@/lib/tool-helpers';
 import { logToolExecution, createToolLogEntry } from '@/lib/tool-logger';
 import { loadAndMergeRegoPolicies, type RegoEvaluator } from '@/config/policy-rego';
-import { readdirSync, existsSync, statSync } from 'node:fs';
+import { accessSync, constants, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import os from 'node:os';
 import {
@@ -158,37 +158,40 @@ export function discoverUserPolicies(logger: Logger, workspacePath?: string): st
  * Discover policies in custom directory (NPM installation)
  * Returns paths to all .rego files (excluding test files)
  */
-export function discoverCustomPolicies(customPath: string, logger: Logger): string[] {
+export function discoverCustomPolicies(
+  customPath: string,
+  logger: Logger,
+  requireReadable = false,
+): string[] {
   try {
     const resolvedPath = resolve(customPath);
 
-    if (!existsSync(resolvedPath)) {
-      logger.warn({ path: resolvedPath }, 'Custom policy path does not exist');
-      return [];
-    }
-
     const stats = statSync(resolvedPath);
-
-    // If it's a file, return it directly
-    if (stats.isFile()) {
-      if (resolvedPath.endsWith('.rego')) {
-        return [resolvedPath];
-      }
-      logger.warn({ path: resolvedPath }, 'Custom policy path is not a .rego file');
-      return [];
-    }
-
-    // If it's a directory, discover all .rego files
+    let files: string[];
     if (stats.isDirectory()) {
-      const files = readdirSync(resolvedPath)
+      files = readdirSync(resolvedPath)
         .filter((file) => file.endsWith('.rego') && !file.endsWith('_test.rego'))
-        .map((file) => resolve(join(resolvedPath, file)));
-      return files;
+        .map((file) => join(resolvedPath, file));
+    } else if (stats.isFile() && resolvedPath.endsWith('.rego')) {
+      files = [resolvedPath];
+    } else {
+      throw new Error('Expected a directory or a .rego file');
     }
-
-    return [];
+    if (requireReadable) {
+      for (const file of files) {
+        if (!statSync(file).isFile()) throw new Error(`Not a policy file: ${file}`);
+        accessSync(file, constants.R_OK);
+      }
+    }
+    return files;
   } catch (error) {
     logger.warn({ error, path: customPath }, 'Failed to discover custom policies');
+    if (requireReadable) {
+      throw new Error(
+        `Could not discover policies at CUSTOM_POLICY_PATH (${customPath}): ${extractErrorMessage(error)}`,
+        { cause: error },
+      );
+    }
     return [];
   }
 }
@@ -248,7 +251,11 @@ export function getPolicySearchPaths(logger: Logger, workspacePath?: string): Po
 
   return paths;
 }
-export function discoverPolicies(logger: Logger, workspacePath?: string): DiscoveredPolicy[] {
+export function discoverPolicies(
+  logger: Logger,
+  workspacePath?: string,
+  requireReadableCustomPolicies = false,
+): DiscoveredPolicy[] {
   const allPolicies: DiscoveredPolicy[] = [];
 
   // Priority 3 (lowest): Built-in policies
@@ -278,7 +285,11 @@ export function discoverPolicies(logger: Logger, workspacePath?: string): Discov
 
   const customPath = process.env[ENV_VARS.CUSTOM_POLICY_PATH];
   if (customPath) {
-    const customPolicies = discoverCustomPolicies(customPath, logger).map((policyPath) => ({
+    const customPolicies = discoverCustomPolicies(
+      customPath,
+      logger,
+      requireReadableCustomPolicies,
+    ).map((policyPath) => ({
       path: policyPath,
       source: 'custom' as const,
     }));
@@ -396,7 +407,13 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
       (params?.workspacePath as string) ?? (params?.repositoryPath as string) ?? undefined;
 
     // Discover policies on every execution and reload if files changed
-    const discoveredPolicies = discoverPolicies(logger, workspacePath);
+    const validatingArtifacts = toolName === TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS;
+    let discoveredPolicies: DiscoveredPolicy[];
+    try {
+      discoveredPolicies = discoverPolicies(logger, workspacePath, validatingArtifacts);
+    } catch (error) {
+      return Failure(extractErrorMessage(error));
+    }
     const policyPaths = discoveredPolicies.map((policy) => policy.path);
     // Build fingerprint from paths + file metadata (mtime/size) so in-place edits are detected
     const fileMeta = policyPaths.map((p) => {
@@ -437,7 +454,10 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
 
         policyLoadPromise = (async () => {
           try {
-            const policyResult = await loadAndMergeRegoPolicies(policyPaths, logger);
+            // A custom policy can share a filename with a packaged policy. Only
+            // the actual packaged sources are represented by the built-in WASM.
+            const onlyBuiltIns = discoveredPolicies.every((policy) => policy.source === 'built-in');
+            const policyResult = await loadAndMergeRegoPolicies(policyPaths, logger, onlyBuiltIns);
 
             // Only write cache if no newer generation has started
             if (thisGeneration !== policyLoadGeneration) {
@@ -487,7 +507,7 @@ export function createOrchestrator<T extends Tool<ZodTypeAny, any>>(options: {
     // A pre-apply validator must not present an unevaluated policy set as clean.
     // Another request may also have superseded this workspace's load while we awaited it.
     if (
-      toolName === TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS &&
+      validatingArtifacts &&
       policyPaths.length &&
       (!policyCache || cachedPolicyFingerprint !== fingerprint)
     ) {
