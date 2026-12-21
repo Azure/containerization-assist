@@ -98,7 +98,7 @@ Scans Docker images for security vulnerabilities with AI-powered remediation gui
 
 ### OSV coverage
 
-The built-in OSV integration reads Debian dpkg metadata, Alpine APK metadata, and Maven dependencies from selected `pom.xml` paths. Debian queries require `ID=debian` in OS release metadata; `ID_LIKE=debian` does not identify Debian packages. Alpine queries require a known release branch, such as `Alpine:v3.18`.
+The built-in OSV integration reads Debian dpkg metadata, Alpine APK metadata, and Maven dependencies from selected `pom.xml` paths. Debian queries require both `ID=debian` and a non-empty `VERSION_ID` in OS release metadata, so packages are queried against a release such as `Debian:12`. `ID_LIKE=debian` does not identify Debian packages. Alpine queries require a known release branch, such as `Alpine:v3.18`.
 
 Unsupported or unidentified OS packages, unavailable package metadata for an identified Debian/Alpine image, and zero extracted packages return a coverage error instead of a security pass. Maven dependencies do not override an OS coverage error. Images with only supported Maven metadata can still be scanned, but the result covers those extracted dependencies only, not arbitrary binaries or packaged JAR/WAR contents.
 

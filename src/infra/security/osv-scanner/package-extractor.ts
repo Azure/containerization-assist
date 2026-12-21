@@ -155,7 +155,6 @@ export async function extractPackagesFromImage(
           `OS packages for ${osRelease.id} ${osRelease.version ?? '(unknown release)'} are not supported by this OSV scanner integration`,
         );
       }
-      const debianRelease = osRelease?.id === 'debian' ? osRelease.version : undefined;
       logger.debug({ osRelease }, 'Detected OS release');
 
       const alpineRelease =
@@ -194,6 +193,14 @@ export async function extractPackagesFromImage(
             'OSV',
             imageId,
             'Cannot map dpkg packages to Debian without ID=debian in OS release metadata',
+          );
+        }
+        const debianRelease = osRelease.version?.trim();
+        if (!debianRelease) {
+          return ScannerErrors.coverageUnavailable(
+            'OSV',
+            imageId,
+            'Cannot map dpkg packages to a Debian release without a non-empty VERSION_ID in OS release metadata',
           );
         }
 

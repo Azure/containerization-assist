@@ -162,6 +162,29 @@ describe('scan-image OSV distribution coverage', () => {
     expect(mockContainer.remove).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    ['missing', ''],
+    ['empty', 'VERSION_ID='],
+    ['quoted empty', 'VERSION_ID=""'],
+    ['whitespace-only', "VERSION_ID='  '"],
+  ])(
+    'returns a coverage error for a %s Debian VERSION_ID without a package query',
+    async (_label, versionLine) => {
+      const result = await scanFiles({
+        '/etc/os-release': `ID=debian\n${versionLine}\n`,
+        '/var/lib/dpkg/status': DPKG_STATUS,
+        '/app/pom.xml': POM,
+      });
+
+      expect(result).toMatchObject({
+        ok: false,
+        error: expect.stringMatching(/coverage.*VERSION_ID/),
+      });
+      expect(queries).toEqual([]);
+      expect(mockContainer.remove).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('queries true Debian and Maven packages in their own ecosystems', async () => {
     const result = await scanFiles({
       '/etc/os-release': 'ID=\'debian\'\nVERSION_ID="12"\n',
