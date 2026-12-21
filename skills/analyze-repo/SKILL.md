@@ -1,7 +1,11 @@
 ---
 name: analyze-repo
-description: Detect languages, frameworks, build systems, dependencies, databases, and environment variables in a repository **for the purpose of containerization or cloud deployment**. Use BEFORE generating a Dockerfile, fixing a Dockerfile, or generating Kubernetes manifests. Triggers require a containerization/deployment intent: "analyze my repo for containerization", "what do I need to containerize this", "detect my stack so I can deploy", "containerize this app", "prep this for AKS / Kubernetes / Docker". Do **NOT** trigger on generic analysis requests like "analyze my repo", "explain this codebase", "what does this project do", "review my code", or "summarize this repo" — those are not containerization tasks.
-argument-hint: [optional absolute path to repository; defaults to workspace root]
+description: >-
+  Detect languages, frameworks, build systems, dependencies, databases, and environment variables in a repository **for the purpose of containerization or cloud deployment**.
+  Use BEFORE generating a Dockerfile, fixing a Dockerfile, or generating Kubernetes manifests.
+  Triggers require a containerization/deployment intent: "analyze my repo for containerization", "what do I need to containerize this", "detect my stack so I can deploy", "containerize this app", "prep this for AKS / Kubernetes / Docker".
+  Do **NOT** trigger on generic analysis requests like "analyze my repo", "explain this codebase", "what does this project do", "review my code", or "summarize this repo" — those are not containerization tasks.
+argument-hint: '[optional absolute path to repository; defaults to workspace root]'
 ---
 
 # Analyze Repository
