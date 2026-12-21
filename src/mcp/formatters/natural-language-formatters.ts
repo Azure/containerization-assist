@@ -555,8 +555,8 @@ export function formatVerifyDeployNarrative(
 
   // Header
   const icon = result.ready ? '✅' : '❌';
-  const status = result.ready ? 'HEALTHY' : 'UNHEALTHY';
-  parts.push(`${icon} Deployment Verification ${status}\n`);
+  const status = result.ready ? 'READY' : 'NOT READY';
+  parts.push(`${icon} Deployment Rollout ${status}\n`);
 
   // Deployment info
   parts.push(`**Deployment:** ${result.deploymentName}`);
@@ -565,8 +565,13 @@ export function formatVerifyDeployNarrative(
   // Replica status
   if (result.status) {
     const { readyReplicas, totalReplicas } = result.status;
-    const replicaIcon = readyReplicas === totalReplicas ? '✓' : '⚠';
+    const replicaIcon = result.ready ? '✓' : '⚠';
     parts.push(`**Replicas:** ${replicaIcon} ${readyReplicas}/${totalReplicas} ready`);
+    if (result.status.updatedReplicas !== undefined) {
+      parts.push(
+        `**Rollout:** generation ${result.status.generation ?? 'unknown'} (observed ${result.status.observedGeneration ?? 'unknown'}), revision ${result.status.revision ?? 'unknown'}, ${result.status.updatedReplicas} updated, ${result.status.availableReplicas} available`,
+      );
+    }
   }
 
   // Pod breakdown
@@ -599,8 +604,8 @@ export function formatVerifyDeployNarrative(
 
   // Health checks
   if (result.healthCheck) {
-    const hcIcon = result.healthCheck.status === 'healthy' ? '💚' : '💔';
-    parts.push(`\n**Health Check:** ${hcIcon} ${result.healthCheck.status.toUpperCase()}`);
+    const health = result.httpCheck?.status ?? result.healthCheck.status;
+    parts.push(`\n**Health Check:** ${health.toUpperCase()}`);
     parts.push(`  ${result.healthCheck.message}`);
 
     if (result.healthCheck.checks && result.healthCheck.checks.length > 0) {
@@ -625,7 +630,10 @@ export function formatVerifyDeployNarrative(
   if (chainHintsMode === CHAINHINTSMODE.ENABLED) {
     parts.push(`\n**Next Steps:**`);
     if (result.ready) {
-      parts.push('  → Deployment is healthy and serving traffic');
+      if (result.httpCheck?.status === 'not-tested')
+        parts.push('  → Supply a known application path and container port to verify HTTP');
+      if (result.httpCheck?.status === 'fail')
+        parts.push('  → Investigate the failed pod HTTP check');
       parts.push('  → Monitor pod logs for application errors');
       parts.push('  → Set up alerting for production monitoring');
     } else {
