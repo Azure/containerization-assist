@@ -2,6 +2,8 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createLogger } from '@/lib/logger';
+import { loadRegoPolicy } from '@/config/policy-rego';
+import * as knowledgeLoader from '@/knowledge/loader';
 import { createToolContext } from '@/mcp/context';
 import {
   formatAnalyzeRepoNarrative,
@@ -27,6 +29,7 @@ describe('Maven analysis to Dockerfile planning', () => {
   });
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     await fs.rm(repositoryPath, { recursive: true, force: true });
   });
 
@@ -177,6 +180,75 @@ describe('Maven analysis to Dockerfile planning', () => {
     expect(plan.nextAction.instruction).toContain(
       'Use java -jar only when executable WAR support is confirmed',
     );
+  });
+
+  it('exposes WAR packaging when finalName cannot be resolved', async () => {
+    await fs.writeFile(
+      path.join(repositoryPath, 'pom.xml'),
+      '<project><artifactId>orders</artifactId><packaging>war</packaging><build><finalName>${release.name}</finalName></build></project>',
+    );
+    const result = await analyzeRepo.handler({ repositoryPath }, context);
+    if (!result.ok) throw new Error(result.error);
+    expect(formatAnalyzeRepoNarrative(result.value)).toContain('Packaging: war');
+    expect(formatAnalyzeRepoNarrative(result.value)).not.toContain('Entry Point:');
+  });
+
+  it('defers image policy validation for a WAR with no selected runtime', async () => {
+    const logger = createLogger({ level: 'silent' });
+    const policy = await loadRegoPolicy(path.resolve('policies/base-images.rego'), logger);
+    if (!policy.ok) throw new Error(policy.error);
+    try {
+      const actual = await policy.value.evaluate('FROM tomcat:9-jdk8');
+      expect(actual.violations).toContainEqual(
+        expect.objectContaining({ rule: 'require-microsoft-images' }),
+      );
+      const result = await generateDockerfile.handler(
+        {
+          repositoryPath,
+          language: 'java',
+          packaging: 'war',
+          environment: 'production',
+          targetPlatform: 'linux/amd64',
+        },
+        createToolContext(logger, { policy: policy.value }),
+      );
+      if (!result.ok) throw new Error(result.error);
+      expect(result.value.policyValidation).toBeUndefined();
+      expect(result.value.policyValidationDeferred).toContain('No concrete base image');
+      for (const prose of [
+        formatDockerfilePlanNarrative(result.value),
+        resultFormatters.generateDockerfile(result.value),
+      ]) {
+        expect(prose).toMatch(/policy validation[^\n]*deferred/i);
+      }
+    } finally {
+      policy.value.close();
+    }
+  });
+
+  it('keeps Spring Boot layer extraction exclusive to JAR plans', async () => {
+    // Exercise the real pack entry regardless of its position in the top-N matches.
+    const entries = knowledgeLoader
+      .loadKnowledgeData()
+      .entries.filter((entry) => entry.id === 'spring-boot-layers');
+    expect(entries).toHaveLength(1);
+    jest.spyOn(knowledgeLoader, 'loadKnowledgeData').mockReturnValue({ entries });
+    const pom = await fs.readFile(path.join(fixtures, 'spring-boot-rest-api/pom.xml'), 'utf8');
+    await fs.writeFile(
+      path.join(repositoryPath, 'pom.xml'),
+      pom.replace('<packaging>jar</packaging>', '<packaging>war</packaging>'),
+    );
+    const { plan, params } = await planFromAnalysis();
+    expect(params.framework).toBe('spring-boot');
+    expect(JSON.stringify(plan.recommendations)).not.toMatch(
+      /spring-boot-layers|jarmode=layertools/,
+    );
+    const jar = await generateDockerfile.handler(
+      { ...params, packaging: 'jar', entryPoint: 'app.jar' },
+      context,
+    );
+    if (!jar.ok) throw new Error(jar.error);
+    expect(JSON.stringify(jar.value.recommendations)).toContain('spring-boot-layers');
   });
 
   it('preserves existing executable-JAR planning when packaging is supplied', async () => {

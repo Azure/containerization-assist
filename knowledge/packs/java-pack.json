@@ -213,6 +213,7 @@
     "severity": "medium",
     "tags": [
       "caching",
+      "executable-jar",
       "fix-dockerfile",
       "generate-dockerfile",
       "layers",

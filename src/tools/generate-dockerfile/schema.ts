@@ -177,6 +177,8 @@ export interface DockerfilePlan {
     guidance: EnhancementGuidance;
   };
   policyValidation?: PolicyValidationResult;
+  /** Reason a configured policy could not yet validate the plan. */
+  policyValidationDeferred?: string;
   /**
    * @deprecated Use recommendations.baseImages, securityConsiderations, optimizations, and bestPractices instead
    */

@@ -113,6 +113,51 @@ describe('Maven deployment artifacts', () => {
       languageVersion: '8',
     });
   });
+
+  it.each([
+    ['<target.java>${jdk}</target.java><jdk>17</jdk>', '17'],
+    ['', '11'],
+    ['<target.java>${maven.compiler.release}</target.java>', '11'],
+  ])(
+    'resolves a local compiler release or uses a literal fallback: %s',
+    async (properties, expected) => {
+      jest.mocked(fs.readFile).mockResolvedValueOnce(`<project><properties>
+      <maven.compiler.release>\${target.java}</maven.compiler.release>
+      <maven.compiler.source>11</maven.compiler.source>${properties}</properties></project>`);
+      expect((await parsePomXml('/test/pom.xml')).languageVersion).toBe(expected);
+    },
+  );
+
+  it('omits Java version when all compiler properties are unresolved', async () => {
+    jest
+      .mocked(fs.readFile)
+      .mockResolvedValueOnce(
+        '<project><properties><java.version>${parent.jdk}</java.version></properties></project>',
+      );
+    expect((await parsePomXml('/test/pom.xml')).languageVersion).toBeUndefined();
+  });
+
+  it.each([
+    ['web', '', '', '', 'web'],
+    ['web', '', 'local', '', 'local'],
+    ['web', 'managed-execution', 'local', '', 'managed-execution'],
+    ['web', 'managed-execution', 'local', 'local-execution', 'local-execution'],
+  ])(
+    'merges managed WAR classifier and default-war execution (%s, %s, %s, %s)',
+    async (managed, managedExec, local, localExec, expected) => {
+      const plugins = (
+        classifier: string,
+        execution: string,
+      ) => `<plugins><plugin><artifactId>maven-war-plugin</artifactId>
+      <configuration><classifier>${classifier}</classifier></configuration>
+      ${execution ? `<executions><execution><id>default-war</id><configuration><classifier>${execution}</classifier></configuration></execution></executions>` : ''}
+      </plugin></plugins>`;
+      jest.mocked(fs.readFile)
+        .mockResolvedValueOnce(`<project><artifactId>orders</artifactId><version>1.0</version><packaging>war</packaging>
+      <build><pluginManagement>${plugins(managed, managedExec)}</pluginManagement>${local ? plugins(local, localExec) : ''}</build></project>`);
+      expect((await parsePomXml('/test/pom.xml')).entryPoint).toBe(`orders-1.0-${expected}.war`);
+    },
+  );
 });
 
 describe('analyze-repo tool (v4.0.0 - deterministic)', () => {

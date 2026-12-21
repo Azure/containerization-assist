@@ -13,7 +13,7 @@ export const generateDockerfileToolDefinition = {
   },
   chainHints: {
     success:
-      'Dockerfile plan generated successfully and passed policy validation. Next: Use fix-dockerfile to validate the actual Dockerfile content before building.',
+      'Dockerfile plan generated. Next: Use fix-dockerfile to validate the actual Dockerfile content before building.',
     failure:
       'Failed to generate Dockerfile plan or plan violates policies. Review repository analysis and policy violations.',
   },

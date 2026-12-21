@@ -106,9 +106,56 @@ export async function parsePackageJson(filePath: string): Promise<ParsedConfig> 
   }
 }
 
-/**
- * Parse pom.xml for Java/Maven projects
- */
+// xml2js represents POM property values as arrays. Follow local aliases only;
+// missing or cyclic references must not displace a usable compiler setting.
+function mavenJavaVersion(properties: Record<string, string[]>): string | undefined {
+  for (const candidate of [
+    'java.version',
+    'maven.compiler.release',
+    'maven.compiler.source',
+    'maven.compiler.target',
+  ]) {
+    let key = candidate;
+    const seen = new Set<string>();
+    while (!seen.has(key)) {
+      seen.add(key);
+      const raw = properties[key]?.[0];
+      if (typeof raw !== 'string' || !raw.trim()) break;
+      const value = raw.trim();
+      if (!value.includes('${')) return value;
+      const reference = /^\$\{([^{}]+)\}$/.exec(value)?.[1];
+      if (!reference) break;
+      key = reference;
+    }
+  }
+  return undefined;
+}
+
+interface WarPluginConfig {
+  configuration?: { classifier?: string[] }[];
+}
+
+interface MavenPlugin extends WarPluginConfig {
+  groupId?: string[];
+  artifactId?: string[];
+  executions?: { execution?: (WarPluginConfig & { id?: string[] })[] }[];
+}
+
+function findWarPlugin(plugins: MavenPlugin[] | undefined): MavenPlugin | undefined {
+  return plugins?.find(
+    (plugin) =>
+      (plugin.groupId?.[0] ?? 'org.apache.maven.plugins') === 'org.apache.maven.plugins' &&
+      plugin.artifactId?.[0] === 'maven-war-plugin',
+  );
+}
+
+function defaultWarExecution(plugin: MavenPlugin | undefined): WarPluginConfig | undefined {
+  return plugin?.executions?.[0]?.execution?.find(
+    (execution) => execution.id?.[0] === 'default-war',
+  );
+}
+
+/** Parse pom.xml for Java/Maven projects. */
 export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
   try {
     const content = await fs.readFile(filePath, 'utf-8');
@@ -142,11 +189,7 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
     }
 
     const properties = project.properties?.[0] || {};
-    const javaVersion =
-      properties['java.version']?.[0] ||
-      properties['maven.compiler.release']?.[0] ||
-      properties['maven.compiler.source']?.[0] ||
-      properties['maven.compiler.target']?.[0];
+    const javaVersion = mavenJavaVersion(properties);
 
     const ports: number[] = [];
     if (framework === 'spring-boot') ports.push(8080);
@@ -163,17 +206,15 @@ export async function parsePomXml(filePath: string): Promise<ParsedConfig> {
     // The WAR plugin appends its classifier to finalName, preserving a leading dash.
     let classifier = '';
     if (packaging === 'war') {
-      const warPlugin = build?.plugins?.[0]?.plugin?.find(
-        (plugin: { groupId?: string[]; artifactId?: string[] }) =>
-          (plugin.groupId?.[0] ?? 'org.apache.maven.plugins') === 'org.apache.maven.plugins' &&
-          plugin.artifactId?.[0] === 'maven-war-plugin',
-      );
-      const defaultExecution = warPlugin?.executions?.[0]?.execution?.find(
-        (execution: { id?: string[] }) => execution.id?.[0] === 'default-war',
-      );
+      const warPlugin = findWarPlugin(build?.plugins?.[0]?.plugin);
+      const managed = findWarPlugin(build?.pluginManagement?.[0]?.plugins?.[0]?.plugin);
+      // Merge the plugin and its default lifecycle execution separately: an
+      // execution-specific classifier takes precedence over plugin-wide defaults.
       classifier = (
-        defaultExecution?.configuration?.[0]?.classifier?.[0] ??
+        defaultWarExecution(warPlugin)?.configuration?.[0]?.classifier?.[0] ??
+        defaultWarExecution(managed)?.configuration?.[0]?.classifier?.[0] ??
         warPlugin?.configuration?.[0]?.classifier?.[0] ??
+        managed?.configuration?.[0]?.classifier?.[0] ??
         ''
       ).trim();
     }

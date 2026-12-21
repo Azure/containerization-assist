@@ -332,7 +332,9 @@ export function formatDockerfilePlanNarrative(
   }
 
   // Policy validation
-  if (plan.policyValidation) {
+  if (plan.policyValidationDeferred) {
+    parts.push(`\n**Policy Validation:** Deferred — ${plan.policyValidationDeferred}`);
+  } else if (plan.policyValidation) {
     const { passed, violations, warnings } = plan.policyValidation;
     parts.push(`\n**Policy Validation:** ${passed ? '✅ Passed' : '❌ Failed'}`);
     if (violations.length > 0) {

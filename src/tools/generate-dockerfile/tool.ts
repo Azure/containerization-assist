@@ -494,6 +494,7 @@ const runPattern = createKnowledgeTool<
         input?.packaging === 'war' &&
         (categories.includes('baseImages') ||
           snippet.tags?.includes('java') ||
+          snippet.tags?.includes('executable-jar') ||
           /\bFROM\s+\S+:\S+/.test(snippet.text))
       )
         return [];
@@ -784,9 +785,6 @@ function planToDockerfileText(plan: DockerfilePlan): string {
         lines.push(`FROM ${primaryImage.image}`);
       }
     }
-  } else {
-    // If no base images available (filtered out), use placeholder for policy validation
-    lines.push(`FROM unknown`);
   }
 
   // Add default tag label for policy validation (use tag from plan or default to v1)
@@ -1296,6 +1294,13 @@ async function handleGenerateDockerfile(
 
   // Validate against policy if available
   if (ctx.policy) {
+    const primaryImage = plan.recommendations.baseImages[0]?.image;
+    if (!primaryImage || primaryImage === 'unknown') {
+      plan.policyValidationDeferred =
+        'No concrete base image was selected. Validate the Dockerfile with fix-dockerfile after selecting the runtime image.';
+      plan.summary += `\nPolicy validation deferred: ${plan.policyValidationDeferred}`;
+      return result;
+    }
     const policyValidation = await validatePlanAgainstPolicy(plan, ctx.policy, ctx.logger);
 
     // Add policy validation to the plan (violations become recommendations for improvement)
