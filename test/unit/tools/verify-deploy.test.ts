@@ -34,8 +34,10 @@ function createMockLogger() {
 
 // Mock Kubernetes client
 const mockK8sClient = {
+  portForwardContext: { name: 'test-context', server: 'https://test.example' },
   waitForDeploymentReady: jest.fn(),
   getDeploymentStatus: jest.fn(),
+  findRolloutPod: jest.fn(),
   listServices: jest.fn(),
   getService: jest.fn(),
 };
@@ -61,11 +63,14 @@ function createMockToolContext() {
 
 // Import these after mocks are set up
 import { default as verifyDeploymentTool } from '../../../src/tools/verify-deploy/tool';
-import type { VerifyDeploymentParams } from '../../../src/tools/verify-deploy/schema';
+import type { VerifyDeployParams } from '../../../src/tools/verify-deploy/schema';
+import { checkPodHttp } from '../../../src/tools/verify-deploy/http-check';
+import { formatVerifyDeployNarrative } from '../../../src/mcp/formatters/natural-language-formatters';
+jest.mock('../../../src/tools/verify-deploy/http-check');
 
 describe('verify-deploy', () => {
   let mockLogger: ReturnType<typeof createMockLogger>;
-  let config: VerifyDeploymentParams;
+  let config: VerifyDeployParams;
 
   beforeEach(() => {
     mockLogger = createMockLogger();
@@ -77,6 +82,11 @@ describe('verify-deploy', () => {
 
     // Reset all mocks
     jest.clearAllMocks();
+    mockK8sClient.findRolloutPod.mockResolvedValue({
+      name: 'app-pod',
+      uid: 'pod-1',
+      replicaSetUid: 'rs-1',
+    });
 
     // Default successful deployment status
     mockK8sClient.waitForDeploymentReady.mockResolvedValue(
@@ -84,11 +94,22 @@ describe('verify-deploy', () => {
         ready: true,
         readyReplicas: 2,
         totalReplicas: 2,
+        generation: 7,
+        uid: 'deploy-1',
+        observedGeneration: 7,
+        revision: '4',
+        updatedReplicas: 2,
+        availableReplicas: 2,
+        httpPorts: [8080],
+        conditions: [{ type: 'Available', status: 'True', message: 'Available' }],
       }),
     );
 
     mockK8sClient.getDeploymentStatus.mockResolvedValue(
       createSuccessResult({
+        uid: 'deploy-1',
+        revision: '4',
+        generation: 7,
         readyReplicas: 2,
         totalReplicas: 2,
         ready: true,
@@ -109,7 +130,14 @@ describe('verify-deploy', () => {
         expect(result.value.namespace).toBe('production');
         expect(result.value.status.readyReplicas).toBe(2);
         expect(result.value.status.totalReplicas).toBe(2);
-        expect(result.value.healthCheck?.status).toBe('healthy');
+        expect(result.value.status).toMatchObject({
+          generation: 7,
+          observedGeneration: 7,
+          revision: '4',
+          updatedReplicas: 2,
+          availableReplicas: 2,
+        });
+        expect(result.value.healthCheck?.status).toBe('unknown');
         expect(result.value.workflowHints?.nextStep).toBe('ops');
       }
     });
@@ -137,7 +165,7 @@ describe('verify-deploy', () => {
     });
 
     it('should handle minimal configuration', async () => {
-      const minimalConfig: VerifyDeploymentParams = {
+      const minimalConfig: VerifyDeployParams = {
         deploymentName: 'minimal-app',
       };
 
@@ -315,6 +343,99 @@ describe('verify-deploy', () => {
   });
 
   describe('Health Check', () => {
+    it.each(['pass', 'fail', 'not-tested'] as const)(
+      'reports an explicit endpoint check: %s',
+      async (status) => {
+        config.httpEndpoint = { port: 8080, path: '/version' };
+        jest.mocked(checkPodHttp).mockResolvedValueOnce({ status, message: 'HTTP result' });
+        const result = await verifyDeploymentTool.handler(config, createMockToolContext());
+        expect(checkPodHttp).toHaveBeenCalledWith(
+          mockK8sClient.portForwardContext,
+          'production',
+          'app-pod',
+          config.httpEndpoint,
+          undefined,
+        );
+        expect(result).toMatchObject({
+          ok: true,
+          value: { ready: true, success: status === 'pass', httpCheck: { status } },
+        });
+        if (status !== 'not-tested') {
+          expect(result).toMatchObject({
+            value: { httpCheck: { podUid: 'pod-1', replicaSetUid: 'rs-1' } },
+          });
+        }
+      },
+    );
+
+    it.each([{ generation: 8 }, { uid: 'replacement' }, { revision: '5' }, { ready: false }])(
+      'discards a 2xx when the rollout changes: %j',
+      async (change) => {
+        config.httpEndpoint = { port: 8080, path: '/' };
+        mockK8sClient.getDeploymentStatus.mockResolvedValueOnce(
+          createSuccessResult({
+            uid: 'deploy-1',
+            revision: '4',
+            generation: 7,
+            ready: true,
+            ...change,
+          }),
+        );
+        jest.mocked(checkPodHttp).mockResolvedValueOnce({ status: 'pass', message: 'HTTP 200' });
+        expect(await verifyDeploymentTool.handler(config, createMockToolContext())).toMatchObject({
+          value: { success: false, httpCheck: { status: 'not-tested' } },
+        });
+      },
+    );
+
+    it('discards a response from a replaced Pod with the same name', async () => {
+      config.httpEndpoint = { port: 8080, path: '/' };
+      mockK8sClient.findRolloutPod
+        .mockResolvedValueOnce({ name: 'pod', uid: 'before', replicaSetUid: 'rs' })
+        .mockResolvedValueOnce({ name: 'pod', uid: 'after', replicaSetUid: 'rs' });
+      jest.mocked(checkPodHttp).mockResolvedValueOnce({ status: 'pass', message: 'HTTP 200' });
+      expect(await verifyDeploymentTool.handler(config, createMockToolContext())).toMatchObject({
+        value: { success: false, httpCheck: { status: 'not-tested' } },
+      });
+    });
+
+    it('does not start a probe after cancellation during the rollout wait', async () => {
+      config.httpEndpoint = { port: 8080, path: '/' };
+      const controller = new AbortController();
+      mockK8sClient.waitForDeploymentReady.mockImplementationOnce(async () => {
+        controller.abort(new Error('verification cancelled'));
+        return createFailureResult('aborted');
+      });
+      const result = await verifyDeploymentTool.handler(config, {
+        ...createMockToolContext(),
+        signal: controller.signal,
+      });
+      expect(result).toMatchObject({ ok: false, error: 'verification cancelled' });
+      expect(mockK8sClient.getDeploymentStatus).not.toHaveBeenCalled();
+      expect(checkPodHttp).not.toHaveBeenCalled();
+    });
+
+    it('does not contact an endpoint if health was not requested', async () => {
+      config.checks = [];
+      config.httpEndpoint = { port: 8080, path: '/version' };
+      const result = await verifyDeploymentTool.handler(config, createMockToolContext());
+      expect(checkPodHttp).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        value: {
+          success: true,
+          httpCheck: { status: 'not-tested', message: expect.stringContaining('not requested') },
+        },
+      });
+    });
+
+    it('does not probe an undeclared port', async () => {
+      config.httpEndpoint = { port: 9090, path: '/version' };
+      const result = await verifyDeploymentTool.handler(config, createMockToolContext());
+      expect(checkPodHttp).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        value: { success: false, httpCheck: { status: 'not-tested' } },
+      });
+    });
     it('should include health check status in result', async () => {
       const mockContext = createMockToolContext();
       const result = await verifyDeploymentTool.handler(config, mockContext);
@@ -322,7 +443,12 @@ describe('verify-deploy', () => {
       expect(result.ok).toBe(true);
       if (result.ok) {
         expect(result.value.healthCheck).toBeDefined();
-        expect(result.value.healthCheck?.status).toBe('healthy');
+        expect(result.value.httpCheck?.status).toBe('not-tested');
+        expect(result.value.summary).toContain('HTTP not tested');
+        const narrative = formatVerifyDeployNarrative(result.value);
+        expect(narrative).toContain('NOT-TESTED');
+        expect(narrative).not.toContain('serving traffic');
+        expect(result.value.healthCheck?.status).toBe('unknown');
         expect(result.value.healthCheck?.message).toBeDefined();
       }
     });
@@ -427,6 +553,7 @@ describe('verify-deploy', () => {
           ready: false,
           readyReplicas: 1,
           totalReplicas: 3,
+          conditions: [{ type: 'Available', status: 'False', message: 'Unavailable' }],
         }),
       );
 
@@ -435,7 +562,9 @@ describe('verify-deploy', () => {
 
       expect(result.ok).toBe(true);
       if (result.ok) {
-        const availableCondition = result.value.status.conditions.find((c) => c.type === 'Available');
+        const availableCondition = result.value.status.conditions.find(
+          (c) => c.type === 'Available',
+        );
         expect(availableCondition?.status).toBe('False');
       }
     });

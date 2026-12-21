@@ -675,7 +675,9 @@ function isAnalyzeRepoResult(output: object): output is RepositoryAnalysis {
 }
 
 function isVerifyDeployResult(output: object): output is VerifyDeploymentResult {
-  return 'deploymentName' in output && 'pods' in output && 'healthCheck' in output;
+  return (
+    'deploymentName' in output && 'ready' in output && 'status' in output && 'healthCheck' in output
+  );
 }
 
 function isFixDockerfileResult(output: object): output is DockerfileFixPlan {

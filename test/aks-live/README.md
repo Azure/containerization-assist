@@ -24,12 +24,12 @@ Operator target facts + explicit namespace + known-good Linux control
 - An explicitly supplied CA SDK entrypoint (`dist/src/sdk/index.js`), not whichever
   package happens to resolve from this checkout. Record its revision and, when available,
   original package tarball. The entrypoint hash is not a hash of the whole package.
-- **Main at `3e47e7db` lacks `validateDeploymentArtifacts`.** A compatible artifact
-  must include the validator interface from [#855](https://github.com/Azure/containerization-assist/pull/855)
-  (`069ab5b9`) and the HTTP-capable `verifyDeploy` from [#851](https://github.com/Azure/containerization-assist/pull/851)
-  (`e9a69389`), or their compatible successors. These are dependencies, not implementations
-  copied into this change. Check their current state and known limitations before selecting
-  a build. No package is downloaded or candidate PR merged automatically.
+- **Main at `94a99c3` includes `verifyDeploy` but lacks `validateDeploymentArtifacts`.**
+  The rollout and HTTP verifier landed in [#851](https://github.com/Azure/containerization-assist/pull/851)
+  (`397455e3`). Supply an SDK containing that verifier and the rendered-manifest validator
+  from the still-open [#855](https://github.com/Azure/containerization-assist/pull/855),
+  or compatible successors. Building this checkout alone does not provide both exports.
+  No package is downloaded or candidate PR merged automatically.
 - The tiny `ca-sdk.mjs` adapter invokes those public SDK exports. It contains no
   admission rules. SDK policy-engine coverage is limited to what that supplied SDK
   actually supports; this harness does not claim organization-policy enforcement.
@@ -226,9 +226,12 @@ The runtime verifier must report readiness, the same revision, and HTTP 2xx. The
 requires current Pods owned through the created Deployment's current-revision ReplicaSet,
 the intended image reference and a recorded SHA-256 image ID. A multi-platform manifest digest
 can differ from the selected platform's running image digest; both references are retained.
-The referenced verifier port-forwards to `deployment/<name>` and does not report the selected
-Pod UID. `httpPodUid` stays `UNKNOWN`: the image IDs are a separate observation of current
-Pods, not proof that a particular Pod or digest served the request.
+The merged verifier port-forwards to a named Pod and rechecks its ownership and rollout
+after the request. For every endpoint, the harness matches the reported path, port, Deployment
+UID/revision, Pod name/UID and ReplicaSet UID against the request and current snapshot.
+Missing or mismatched identity cannot pass. Read `verification[].value.httpCheck` for each
+endpoint; `httpPodUid` summarizes a single matching Pod only when all endpoints agree.
+Image IDs are observed from container status separately, not measured by the HTTP request.
 Do not equate admission success with image pull, scheduling, startup, or application success.
 
 Exit codes: `0` means offline tool calls completed, or the live checked comparisons/runtime/

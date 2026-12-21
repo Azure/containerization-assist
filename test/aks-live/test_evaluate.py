@@ -361,13 +361,16 @@ class Conformance(unittest.TestCase):
         created = copy.deepcopy(request)
         created['metadata'].update(uid='deployment-uid', annotations={'deployment.kubernetes.io/revision': '2'})
         current_set = {'metadata': {'uid': 'rs', 'annotations': {'deployment.kubernetes.io/revision': '2'},
-                                    'ownerReferences': [{'uid': 'deployment-uid'}]}}
-        pod = {'metadata': {'name': 'current', 'uid': 'pod-uid', 'ownerReferences': [{'uid': 'rs'}]},
+                                    'ownerReferences': [{'uid': 'deployment-uid', 'controller': True}]}}
+        pod = {'metadata': {'name': 'current', 'uid': 'pod-uid', 'ownerReferences': [{'uid': 'rs', 'controller': True}]},
                'spec': request['spec']['template']['spec'],
                'status': {'containerStatuses': [{'name': 'web', 'ready': True, 'imageID': 'containerd://sha256:' + 'a' * 64}]}}
-        verify = {'ok': True, 'value': {'ready': True, 'status': {'revision': '2'},
-                                       'httpCheck': {'status': 'pass', 'statusCode': 200}}}
-        for variant in ('valid', 'old-revision', 'foreign-pod', 'missing-digest', 'http-not-tested', 'http-error', 'unknown-pods'):
+        verify = {'ok': True, 'value': {'ready': True, 'status': {'revision': '2', 'uid': 'deployment-uid'},
+                                       'httpCheck': {'status': 'pass', 'statusCode': 200, 'port': 8080, 'path': '/',
+                                                     'podName': 'current', 'podUid': 'pod-uid', 'replicaSetUid': 'rs'}}}
+        for variant in ('valid', 'old-revision', 'foreign-pod', 'missing-digest', 'http-not-tested', 'http-error',
+                        'unknown-pods', 'missing-uid', 'wrong-rs', 'wrong-pod', 'wrong-deployment', 'wrong-path',
+                        'two-serving-pods'):
             with self.subTest(variant=variant):
                 rs = copy.deepcopy(current_set)
                 p = copy.deepcopy(pod)
@@ -382,6 +385,28 @@ class Conformance(unittest.TestCase):
                     v['value']['httpCheck'] = {'status': 'not-tested'}
                 if variant == 'http-error':
                     v['value']['httpCheck'] = {'status': 'fail', 'statusCode': 503}
+                if variant == 'missing-uid':
+                    del v['value']['httpCheck']['podUid']
+                if variant == 'wrong-rs':
+                    v['value']['httpCheck']['replicaSetUid'] = 'another-rs'
+                if variant == 'wrong-pod':
+                    v['value']['httpCheck']['podUid'] = 'another-pod'
+                if variant == 'wrong-deployment':
+                    v['value']['status']['uid'] = 'another-deployment'
+                if variant == 'wrong-path':
+                    v['value']['httpCheck']['path'] = '/different'
+
+                endpoints = [{'port': 8080, 'path': '/'}]
+                results = [v]
+                pods = [p]
+                if variant == 'two-serving-pods':
+                    second = copy.deepcopy(p)
+                    second['metadata'].update(name='second', uid='second-uid')
+                    pods.append(second)
+                    endpoints.append({'port': 8080, 'path': '/health'})
+                    other = copy.deepcopy(v)
+                    other['value']['httpCheck'].update(path='/health', podName='second', podUid='second-uid')
+                    results.append(other)
 
                 def fake(*args, **kwargs):
                     if 'deployment' in args:
@@ -389,17 +414,19 @@ class Conformance(unittest.TestCase):
                     if 'replicasets' in args:
                         return response({'items': [rs]})
                     if 'pods' in args:
-                        return response(error='Forbidden: cannot list pods') if variant == 'unknown-pods' else response({'items': [p]})
+                        return response(error='Forbidden: cannot list pods') if variant == 'unknown-pods' else response({'items': pods})
                     return response({'items': []})
 
                 report = {}
-                with patch.object(e.CA, 'call', return_value=v), patch.object(e, 'run', fake):
-                    e.runtime(e.Cluster(self.target, True), e.CA(None), request, created,
-                              [{'port': 8080, 'path': '/'}], report)
-                self.assertEqual(report['status'], 'VERIFIED' if variant == 'valid' else e.UNKNOWN if variant == 'unknown-pods' else 'NOT_VERIFIED')
+                with patch.object(e.CA, 'call', side_effect=results), patch.object(e, 'run', fake):
+                    e.runtime(e.Cluster(self.target, True), e.CA(None), request, created, endpoints, report)
+                expected = 'VERIFIED' if variant in ('valid', 'two-serving-pods') else 'NOT_VERIFIED'
+                self.assertEqual(report['status'], e.UNKNOWN if variant == 'unknown-pods' else expected)
                 self.assertEqual(report['persistence'], e.NOT_TESTED)
-                if variant == 'valid':
+                if variant == 'two-serving-pods':
                     self.assertEqual(report['httpPodUid'], e.UNKNOWN)
+                if variant == 'valid':
+                    self.assertEqual(report['httpPodUid'], 'pod-uid')
                     self.assertEqual(report['revision'], '2')
                     self.assertEqual(report['imageDigests'][0]['imageID'], 'containerd://sha256:' + 'a' * 64)
 

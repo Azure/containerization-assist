@@ -408,14 +408,18 @@ def runtime(k, ca, request, created, endpoints, report):
     report['revision'] = revision or UNKNOWN
     uid = created['metadata']['uid']
     sets = [rs for rs in report['replicaSets']['value']['items']
-            if any(o['uid'] == uid for o in rs['metadata'].get('ownerReferences', [])) and
+            if any(o.get('controller') and o['uid'] == uid for o in rs['metadata'].get('ownerReferences', [])) and
             rs['metadata'].get('annotations', {}).get('deployment.kubernetes.io/revision') == revision]
     set_uids = {rs['metadata']['uid'] for rs in sets}
-    pods = [p for p in report['pods']['value']['items'] if not p['metadata'].get('deletionTimestamp') and
-            any(o['uid'] in set_uids for o in p['metadata'].get('ownerReferences', []))]
     image = request['spec']['template']['spec']['containers'][0]['image']
     app_name = request['spec']['template']['spec']['containers'][0]['name']
-    for pod in pods:
+    current_pods = set()
+    for pod in report['pods']['value']['items']:
+        meta = pod['metadata']
+        rs_uid = next((o['uid'] for o in meta.get('ownerReferences', []) if o.get('controller')), None)
+        if meta.get('deletionTimestamp') or rs_uid not in set_uids:
+            continue
+        current_pods.add((meta['name'], meta['uid'], rs_uid))
         report.setdefault('podEvents', {})[pod['metadata']['name']] = evidence(k(
             'get', 'events', '--field-selector', f'involvedObject.uid={pod["metadata"]["uid"]}', '-o', 'json'))
         statuses = pod.get('status', {}).get('containerStatuses', [])
@@ -425,12 +429,21 @@ def runtime(k, ca, request, created, endpoints, report):
         report['imageDigests'].append({'pod': pod['metadata']['name'], 'podUid': pod['metadata']['uid'],
                                       'imageID': digest, 'intendedImage': intended,
                                       'ready': app.get('ready', False)})
-    verified = report['verification']
-    ready = all(v.get('ok') and v['value'].get('ready') and v['value'].get('status', {}).get('revision') == revision
-                and v['value'].get('httpCheck', {}).get('status') == 'pass'
-                and 200 <= v['value']['httpCheck'].get('statusCode', 0) < 300 for v in verified)
+    matched_uids = []
+    for endpoint, result in zip(endpoints, report['verification']):
+        value = result.get('value', {}) if result.get('ok') else {}
+        rollout = value.get('status', {})
+        http = value.get('httpCheck', {})
+        if (value.get('ready') and rollout.get('uid') == uid and rollout.get('revision') == revision
+                and http.get('status') == 'pass' and 200 <= http.get('statusCode', 0) < 300
+                and http.get('path') == endpoint['path'] and http.get('port') == endpoint['port']
+                and (http.get('podName'), http.get('podUid'), http.get('replicaSetUid')) in current_pods):
+            matched_uids.append(http['podUid'])
+    ready = bool(endpoints) and len(matched_uids) == len(endpoints)
     digests = report['imageDigests']
     same = owned(request, live) and live['metadata']['uid'] == uid
+    if same and revision and ready and len(set(matched_uids)) == 1:
+        report['httpPodUid'] = matched_uids[0]
     report['status'] = 'VERIFIED' if same and revision and ready and digests and all(
         d['intendedImage'] and d['ready'] and re.search(r'sha256:[0-9a-f]{64}$', d['imageID'])
         for d in digests) else 'NOT_VERIFIED'
