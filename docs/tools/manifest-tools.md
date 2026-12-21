@@ -58,13 +58,14 @@ Analyzes a Kubernetes cluster's state read-only and returns a **plan** describin
 
 ## `verify-deploy` — Deployment Verification
 
-Verifies a Kubernetes deployment is healthy after applying manifests. Checks pod status, service endpoints, ingress configuration, and health probe responses.
+Waits for the controller to observe the current Deployment generation and for all desired replicas to be updated, ready and available, with no surplus replicas. A scaled-to-zero Deployment is not serving and is reported as not ready.
 
 | Input | Required | Description |
 | --- | --- | --- |
 | `deploymentName` | **Yes** | Deployment name to verify |
 | `workspacePath` | No | Current workspace path (for project-scoped policy discovery) |
 | `namespace` | No | Kubernetes namespace (defaults to `default`) |
-| `checks` | No | Checks to run: `pods`, `services`, `ingress`, `health` (defaults to all) |
+| `checks` | No | Accepts `pods`, `services`, `ingress`, `health` (default: `pods`, `services`, `health`). Rollout readiness is always checked. `health` enables an explicitly configured HTTP check. |
+| `httpEndpoint` | No | Known GET path and declared TCP port on an application container or native sidecar, e.g. `{"path":"/version","port":8080}`. Requires `kubectl`, permission to list ReplicaSets and Pods in the namespace, read the Pod, and use Pod port-forward. |
 
-**Output**: Status of each check — pod readiness, service endpoints, ingress rules, and health probe results.
+**Output**: `ready` describes the observed rollout. `status` includes generation, observed generation, revision (if annotated), replica counts and controller conditions. `httpCheck.status` is `pass`, `fail`, or `not-tested`. A pass requires a measured 2xx from a ready Pod controlled by the ReplicaSet for that Deployment UID and revision. If ownership cannot be verified, or the Pod or rollout changes during the check, the result is `not-tested`. Redirects are not followed. No path is assumed, and the check does not exercise Service, ingress, or external client routing. `success` requires rollout readiness and, when an endpoint is supplied with `health` enabled, a passing HTTP check.
