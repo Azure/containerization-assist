@@ -34,11 +34,12 @@ export interface CredentialHelperResult {
 /**
  * Authentication configuration for Dockerode
  */
-export interface DockerAuthConfig {
-  username: string;
-  password: string;
-  serveraddress: string;
-}
+export type DockerAuthConfig = { serveraddress: string } & (
+  | { username: string; password: string; identitytoken?: never }
+  | { identitytoken: string; username?: never; password?: never }
+);
+
+const dockerHubKey = 'https://index.docker.io/v1/';
 
 /**
  * Read and parse Docker configuration file
@@ -69,35 +70,24 @@ async function readDockerConfig(logger: Logger): Promise<Result<DockerConfig>> {
   }
 }
 
-function normalizeRegistryHostname(registry: string): string {
-  let hostname: string;
-
+function registryCredentialKey(registry: string): string | undefined {
   try {
-    const urlString = registry.includes('://') ? registry : `https://${registry}`;
-    const url = new URL(urlString);
-    hostname = url.hostname ?? registry;
+    // Docker keys retain explicit ports, including :443 and :80. An HTTP(S)
+    // URL parser would strip its scheme's default port.
+    const url = new URL(`registry://${registry.trim().replace(/^https?:\/\//i, '')}`);
+    if (!url.host || url.username || url.password) return undefined;
+    const host = url.host.toLowerCase();
+    return [
+      'docker.io',
+      'index.docker.io',
+      'registry-1.docker.io',
+      'registry.hub.docker.com',
+    ].includes(host)
+      ? dockerHubKey
+      : host;
   } catch {
-    hostname =
-      registry
-        .replace(/^https?:\/\//, '')
-        .split('/')[0]
-        ?.split('?')[0]
-        ?.split('#')[0]
-        ?.split(':')[0] ?? registry;
+    return undefined;
   }
-
-  hostname = hostname.toLowerCase().trim();
-
-  if (
-    hostname === 'docker.io' ||
-    hostname === 'index.docker.io' ||
-    hostname === 'registry-1.docker.io' ||
-    hostname === 'registry.hub.docker.com'
-  ) {
-    return 'docker.io';
-  }
-
-  return hostname;
 }
 
 function isAzureACR(serverUrl: string): boolean {
@@ -132,8 +122,8 @@ function validateCredentialHelperResponse(
   credentialResponse: CredentialHelperResult,
   logger: Logger,
 ): boolean {
-  const normalizedExpected = normalizeRegistryHostname(expectedRegistry);
-  const normalizedResponse = normalizeRegistryHostname(credentialResponse.ServerURL);
+  const normalizedExpected = registryCredentialKey(expectedRegistry);
+  const normalizedResponse = registryCredentialKey(credentialResponse.ServerURL);
 
   if (normalizedExpected !== normalizedResponse) {
     logger.warn(
@@ -312,13 +302,17 @@ export async function getRegistryCredentials(
     }
 
     const config = configResult.value;
-    const normalizedRegistry = normalizeRegistryHostname(registry);
+    const normalizedRegistry = registryCredentialKey(registry);
+    if (!normalizedRegistry) return Success(null);
+    const lookupKeys =
+      normalizedRegistry === dockerHubKey ? [dockerHubKey, 'docker.io'] : [normalizedRegistry];
 
     logger.debug({ registry, normalizedRegistry }, 'Looking up credentials for registry');
 
     // Check if there are explicit credentials in auths section
-    if (config.auths?.[normalizedRegistry]) {
-      const auth = config.auths[normalizedRegistry];
+    for (const key of lookupKeys) {
+      const auth = config.auths?.[key];
+      if (!auth) continue;
       if (auth.username && auth.password) {
         logger.debug({ registry: normalizedRegistry }, 'Using explicit credentials from config');
         return Success({
@@ -353,80 +347,22 @@ export async function getRegistryCredentials(
       }
     }
 
-    // Check for registry-specific credential helper
-    if (config.credHelpers?.[normalizedRegistry]) {
-      const helperName = config.credHelpers[normalizedRegistry];
-      logger.debug(
-        { registry: normalizedRegistry, helperName },
-        'Using registry-specific credential helper',
-      );
-
-      const credResult = await executeCredentialHelper(helperName, normalizedRegistry, logger);
-      if (credResult.ok) {
-        const creds = credResult.value;
-
-        // SECURITY: Validate that credential helper returned credentials for the correct host
-        if (!validateCredentialHelperResponse(normalizedRegistry, creds, logger)) {
-          // Don't use mismatched credentials, continue to next method
-          logger.debug('Skipping mismatched credentials from registry-specific helper');
-        } else {
-          // Format serveraddress correctly for different registry types
-          let serveraddress = creds.ServerURL;
-
-          // SECURITY: Azure ACR requires https:// protocol for authentication
-          // Use secure suffix matching instead of substring matching
-          if (isAzureACR(serveraddress) && !serveraddress.startsWith('https://')) {
-            serveraddress = `https://${serveraddress}`;
-          }
-
-          return Success({
-            username: creds.Username,
-            password: creds.Secret,
-            serveraddress,
-          });
+    const helpers = lookupKeys.map((key) => config.credHelpers?.[key]);
+    for (const helperName of new Set([...helpers, config.credsStore])) {
+      if (!helperName) continue;
+      for (const key of lookupKeys) {
+        const credResult = await executeCredentialHelper(helperName, key, logger);
+        if (!credResult.ok || !validateCredentialHelperResponse(key, credResult.value, logger)) {
+          continue;
         }
-      } else {
-        // Log the credential helper failure but continue to try global helper
-        logger.debug(
-          { error: credResult.error },
-          'Registry-specific credential helper failed, trying global helper',
-        );
-      }
-    }
-
-    // Check for global credential store
-    if (config.credsStore) {
-      const helperName = config.credsStore;
-      logger.debug({ registry: normalizedRegistry, helperName }, 'Using global credential store');
-
-      const credResult = await executeCredentialHelper(helperName, normalizedRegistry, logger);
-      if (credResult.ok) {
         const creds = credResult.value;
-
-        // SECURITY: Validate that credential helper returned credentials for the correct host
-        if (!validateCredentialHelperResponse(normalizedRegistry, creds, logger)) {
-          // Don't use mismatched credentials
-          logger.debug('Skipping mismatched credentials from global credential store');
-        } else {
-          // Format serveraddress correctly for different registry types
-          let serveraddress = creds.ServerURL;
-
-          // SECURITY: Azure ACR requires https:// protocol for authentication
-          // Use secure suffix matching instead of substring matching
-          if (isAzureACR(serveraddress) && !serveraddress.startsWith('https://')) {
-            serveraddress = `https://${serveraddress}`;
-          }
-
-          return Success({
-            username: creds.Username,
-            password: creds.Secret,
-            serveraddress,
-          });
-        }
-      } else {
-        // If credential helper fails, log it but don't return error
-        // The caller can decide whether to proceed without credentials
-        logger.debug({ error: credResult.error }, 'Global credential store failed');
+        const serveraddress = isAzureACR(normalizedRegistry)
+          ? `https://${normalizedRegistry}`
+          : normalizedRegistry;
+        // Only a native helper uses this sentinel for an identity token.
+        return creds.Username === '<token>'
+          ? Success({ identitytoken: creds.Secret, serveraddress })
+          : Success({ username: creds.Username, password: creds.Secret, serveraddress });
       }
     }
 
