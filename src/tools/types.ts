@@ -9,6 +9,7 @@ import { prepareClusterToolDefinition } from './prepare-cluster/types';
 import { pushImageToolDefinition } from './push-image/types';
 import { scanImageToolDefinition } from './scan-image/types';
 import { tagImageToolDefinition } from './tag-image/types';
+import { validateDeploymentArtifactsToolDefinition } from './validate-deployment-artifacts/types';
 import { validateGithubWorkflowToolDefinition } from './validate-github-workflow/types';
 import { verifyDeployToolDefinition } from './verify-deploy/types';
 
@@ -24,6 +25,7 @@ export {
   pushImageToolDefinition,
   scanImageToolDefinition,
   tagImageToolDefinition,
+  validateDeploymentArtifactsToolDefinition,
   validateGithubWorkflowToolDefinition,
   verifyDeployToolDefinition,
 };
@@ -43,6 +45,7 @@ export const ALL_TOOL_DEFINITIONS = [
   pushImageToolDefinition,
   scanImageToolDefinition,
   tagImageToolDefinition,
+  validateDeploymentArtifactsToolDefinition,
   validateGithubWorkflowToolDefinition,
   verifyDeployToolDefinition,
 ] as const;

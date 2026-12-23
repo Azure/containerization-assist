@@ -1,7 +1,7 @@
 /**
  * Containerization Assist SDK
  *
- * Provides direct access to all 11 containerization tools without requiring
+ * Provides direct access to containerization tools without requiring
  * the MCP (Model Context Protocol) server infrastructure.
  *
  * This SDK is designed for:
@@ -76,6 +76,15 @@ import { pushImageSchema } from '@/tools/push-image/schema';
 // generate-k8s-manifests
 import generateK8sManifestsTool from '@/tools/generate-k8s-manifests/tool';
 import { generateK8sManifestsSchema } from '@/tools/generate-k8s-manifests/schema';
+
+import validateDeploymentArtifactsTool, {
+  type ArtifactReport,
+} from '@/tools/validate-deployment-artifacts/tool';
+export type { ArtifactReport } from '@/tools/validate-deployment-artifacts/tool';
+export type {
+  ArtifactInput as ValidateDeploymentArtifactsInput,
+  ArtifactFinding,
+} from '@/tools/validate-deployment-artifacts/schema';
 
 // prepare-cluster
 import prepareClusterTool from '@/tools/prepare-cluster/tool';
@@ -214,6 +223,8 @@ export const pushImage = createSDKFunction(pushImageTool);
  * Generate Kubernetes manifests for deployment.
  */
 export const generateK8sManifests = createSDKFunction(generateK8sManifestsTool);
+/** Inspect rendered Kubernetes resources against caller-supplied target facts. */
+export const validateDeploymentArtifacts = createSDKFunction(validateDeploymentArtifactsTool);
 
 /**
  * Prepare a Kubernetes cluster for deployment.
@@ -253,6 +264,7 @@ interface ToolRegistry {
   tagImage: Tool<typeof tagImageSchema, TagImageResult>;
   pushImage: Tool<typeof pushImageSchema, PushImageResult>;
   generateK8sManifests: Tool<typeof generateK8sManifestsSchema, ManifestPlan>;
+  validateDeploymentArtifacts: Tool<typeof validateDeploymentArtifactsTool.schema, ArtifactReport>;
   prepareCluster: Tool<typeof prepareClusterSchema, ClusterPlan>;
   verifyDeploy: Tool<typeof verifyDeploySchema, VerifyDeploymentResult>;
   ops: Tool<typeof opsToolSchema, OpsResult>;
@@ -261,7 +273,7 @@ interface ToolRegistry {
 // ===== ADVANCED: DIRECT TOOL ACCESS =====
 
 /**
- * Direct access to all 11 tool objects for advanced use cases.
+ * Direct access to all tool objects for advanced use cases.
  *
  * Use this when you need:
  * - Access to tool schemas for validation
@@ -308,6 +320,7 @@ export const tools = {
   // ===== Kubernetes =====
   /** Generate Kubernetes deployment manifests */
   generateK8sManifests: generateK8sManifestsTool,
+  validateDeploymentArtifacts: validateDeploymentArtifactsTool,
   /** Prepare Kubernetes cluster namespace and prerequisites */
   prepareCluster: prepareClusterTool,
   /** Verify Kubernetes deployment status and health */
@@ -363,6 +376,7 @@ export {
   tagImageJsonSchema,
   pushImageJsonSchema,
   generateK8sManifestsJsonSchema,
+  validateDeploymentArtifactsJsonSchema,
   prepareClusterJsonSchema,
   verifyDeployJsonSchema,
   opsJsonSchema,
@@ -392,6 +406,7 @@ export {
   tagImageMetadata,
   pushImageMetadata,
   generateK8sManifestsMetadata,
+  validateDeploymentArtifactsMetadata,
   prepareClusterMetadata,
   verifyDeployMetadata,
   opsMetadata,
@@ -413,6 +428,7 @@ export {
   formatTagImageResult,
   formatPushImageResult,
   formatGenerateK8sManifestsResult,
+  formatValidateDeploymentArtifactsResult,
   formatPrepareClusterResult,
   formatVerifyDeployResult,
   formatOpsResult,

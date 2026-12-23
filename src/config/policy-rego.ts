@@ -890,6 +890,7 @@ async function evaluateRegoPolicy(
 export async function loadAndMergeRegoPolicies(
   policyPaths: string[],
   logger: Logger,
+  useBuiltInBundle = true,
 ): Promise<Result<RegoEvaluator>> {
   if (policyPaths.length === 0) {
     return Failure('No policy paths provided');
@@ -920,10 +921,12 @@ export async function loadAndMergeRegoPolicies(
   );
 
   // Check if all policies are built-in (can use WASM bundle)
-  const allBuiltIn = policyPaths.every((path) => {
-    const fileName = basename(path);
-    return fileName in BUILT_IN_POLICY_MODULES;
-  });
+  const allBuiltIn =
+    useBuiltInBundle &&
+    policyPaths.every((path) => {
+      const fileName = basename(path);
+      return fileName in BUILT_IN_POLICY_MODULES;
+    });
 
   // Fast path: Use pre-compiled WASM bundle for built-in policies (no OPA needed)
   // Try multiple locations for the WASM bundle (development, packaged, installed)

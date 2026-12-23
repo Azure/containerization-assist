@@ -18,11 +18,16 @@ export interface ToolLogEntry {
 }
 
 export function createToolLogEntry(toolName: string, input: unknown): ToolLogEntry {
+  // Rendered bundles can include Secret objects. Keep their contents out of the execution log.
+  const loggedInput =
+    input && typeof input === 'object' && 'renderedYaml' in input
+      ? { ...input, renderedYaml: '<omitted>' }
+      : input;
   const entry: ToolLogEntry = {
     timestamp: Date.now().toString(),
     toolName,
-    input,
-    params: input,
+    input: loggedInput,
+    params: loggedInput,
     output: undefined,
     success: false,
   };

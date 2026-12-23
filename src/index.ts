@@ -271,6 +271,7 @@ export {
   pushImageTool,
   scanImageTool,
   tagImageTool,
+  validateDeploymentArtifactsTool,
   verifyDeployTool,
 } from './tools/index.js';
 

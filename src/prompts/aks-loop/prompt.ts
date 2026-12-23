@@ -49,7 +49,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       `- ${rgClause}`,
       `- ${clusterClause}`,
       '- Target environment: **production** (remote AKS cluster with ACR)',
-      '- Target platform: **linux/amd64** (standard AKS node architecture).',
+      '- Select the build platform using workload OS requirements and the target node platforms. If the workload requires Windows, Automatic cannot host it.',
     ],
     [
       // Pre-flight: Azure resource selection & validation
@@ -67,7 +67,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
       {
         heading: 'Build the image',
         body: [
-          `1. Call **${TOOL_NAME.BUILD_IMAGE_CONTEXT}** with the repository path, image name, and platform \`linux/amd64\`.`,
+          `1. Call **${TOOL_NAME.BUILD_IMAGE_CONTEXT}** with the repository path, image name, and selected build platform.`,
           '2. Execute the returned build command to produce the Docker image.',
           `3. Retry up to **2 times** on failure; call **${TOOL_NAME.FIX_DOCKERFILE}** if the build fails due to Dockerfile issues.`,
         ].join('\n'),
@@ -79,7 +79,7 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
           `1. If either optional probe (get the named namespace, list nodes) was denied or unknown, skip **${TOOL_NAME.PREPARE_CLUSTER}** and report the unavailable inventory/platform information. Otherwise call it with:`,
           '   - `clusterType: "generic"` (assumes existing AKS cluster)',
           '   - `namespace`: the namespace from context above',
-          '   - `targetPlatform: "linux/amd64"`',
+          '   - `targetPlatform`: the selected build platform',
           '2. Review this advisory plan. Defer any setup writes (including its ServiceAccount) to the checked apply set below. Never infer a missing namespace from a probe error.',
         ].join('\n'),
       },
@@ -105,12 +105,12 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
           `1. Call **${TOOL_NAME.GENERATE_K8S_MANIFESTS}** with the repository path, namespace, and analysis context. Set the image reference in the manifests to use the ACR registry prefix \`${registry}/\`. Pass the \`detectedDatabases\` array from analyze-repo results directly as the \`detectedDatabases\` parameter so the tool can generate a ServiceAccount with workload identity annotations. Pass the \`detectedEnvVars\` array so the tool can generate ConfigMap for config vars and reference Secrets for secret vars.`,
           "2. Follow the tool's guidance to create manifest files on disk.",
           '3. Retry up to **2 times** if generation fails.',
-          '',
-          '**AKS Automatic hardening** — if `isAutomatic` was detected in the pre-flight cluster validation step, ensure generated manifests include:',
-          '- Pod-level: `securityContext.runAsNonRoot: true` and `securityContext.seccompProfile.type: RuntimeDefault`',
-          '- Container-level: `securityContext.allowPrivilegeEscalation: false` and `capabilities.drop: ["ALL"]`',
-          '- Resource requests and limits on every container (e.g., `cpu: 500m / 1000m`, `memory: 512Mi / 1Gi`)',
         ].join('\n'),
+      },
+
+      {
+        heading: 'Validate the rendered deployment artifacts',
+        body: `For existing or newly written files, render Helm/Kustomize first. Include selected preparation manifests in the final apply set; handle the target Namespace separately. Call **${TOOL_NAME.VALIDATE_DEPLOYMENT_ARTIFACTS}** with the final YAML, workspacePath set to the confirmed repository root for project policy discovery, target namespace, observed SKU (or unknown), and known effective assignment facts. Do not infer assignments from SKU. Resolve evaluation failures and organizational blocks, review target failures, expected mutations and unknowns, and resolve failures before apply. Re-render and recheck any edits before applying the same artifacts. Static findings do not establish live admission or readiness.`,
       },
 
       {
@@ -130,7 +130,6 @@ export function buildAksRemoteDevLoopPrompt(args: AksRemoteDevLoopArgs): string 
     ],
     [
       ...sharedRules,
-      '- Use **linux/amd64** as the target platform for all builds (standard AKS architecture).',
       '- For ACR authentication issues, guide the user through `az acr login` before retrying.',
       '- If a required effective-access probe fails, resolve the reported operation and scope and recheck before proceeding.',
       "- Do **NOT** suggest `az aks command invoke` as an RBAC bypass when `isAzureRbac` is true — it authenticates as the caller's identity and hits the same `Forbidden` responses.",

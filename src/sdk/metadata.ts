@@ -353,7 +353,7 @@ The plan is returned as structured data. The LLM should use this to write the fi
       'Generate K8s manifests for:\n\n**Repository**: `{{repositoryPath}}`\n**Image**: `{{imageName}}`',
     isReadOnly: true,
   },
-  suggestedNextTools: ['prepare_cluster', 'verify_deploy'],
+  suggestedNextTools: ['validate_deployment_artifacts', 'prepare_cluster'],
   category: 'kubernetes',
   requiresExternalDeps: [] as const,
 };
@@ -431,13 +431,28 @@ Use status to see which policy files are active and where they were loaded from.
   requiresExternalDeps: [] as const,
 };
 
+export const validateDeploymentArtifactsMetadata: ToolMetadata = {
+  name: 'validate_deployment_artifacts',
+  displayName: 'Validate Deployment Artifacts',
+  toolReferenceName: 'containerization-validate-artifacts',
+  modelDescription: 'Check rendered Kubernetes YAML against explicit AKS target facts offline.',
+  userDescription: 'Check rendered Kubernetes manifests before applying them',
+  icon: '$(check)',
+  canBeReferencedInPrompt: true,
+  confirmation: {
+    title: 'Validate Deployment Artifacts',
+    messageTemplate: 'Inspect rendered Kubernetes YAML offline',
+    isReadOnly: true,
+  },
+  suggestedNextTools: [],
+  category: 'kubernetes',
+  requiresExternalDeps: [],
+};
+
 // ===== AGGREGATED EXPORT =====
 
-/**
- * Type-safe registry ensuring all tools have metadata.
- * TypeScript will error if a tool is missing or has wrong type.
- */
 interface ToolMetadataRegistry {
+  validateDeploymentArtifacts: ToolMetadata;
   analyzeRepo: ToolMetadata;
   generateDockerfile: ToolMetadata;
   fixDockerfile: ToolMetadata;
@@ -481,6 +496,7 @@ export const toolMetadata = {
   tagImage: tagImageMetadata,
   pushImage: pushImageMetadata,
   generateK8sManifests: generateK8sManifestsMetadata,
+  validateDeploymentArtifacts: validateDeploymentArtifactsMetadata,
   prepareCluster: prepareClusterMetadata,
   verifyDeploy: verifyDeployMetadata,
   ops: opsMetadata,
@@ -509,6 +525,7 @@ export const standardWorkflow: readonly ToolMetadataName[] = [
   'tagImage',
   'pushImage',
   'generateK8sManifests',
+  'validateDeploymentArtifacts',
   'prepareCluster',
   'verifyDeploy',
 ] as const;

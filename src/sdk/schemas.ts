@@ -27,6 +27,7 @@ import { scanImageSchema } from '@/tools/scan-image/schema';
 import { tagImageSchema } from '@/tools/tag-image/schema';
 import { pushImageSchema } from '@/tools/push-image/schema';
 import { generateK8sManifestsSchema } from '@/tools/generate-k8s-manifests/schema';
+import { validateDeploymentArtifactsSchema } from '@/tools/validate-deployment-artifacts/schema';
 import { prepareClusterSchema } from '@/tools/prepare-cluster/schema';
 import { verifyDeploySchema } from '@/tools/verify-deploy/schema';
 import { opsToolSchema } from '@/tools/ops/schema';
@@ -73,6 +74,10 @@ export const pushImageJsonSchema = convertZodToJsonSchema(pushImageSchema);
  */
 export const generateK8sManifestsJsonSchema = convertZodToJsonSchema(generateK8sManifestsSchema);
 
+export const validateDeploymentArtifactsJsonSchema = convertZodToJsonSchema(
+  validateDeploymentArtifactsSchema,
+);
+
 /**
  * JSON Schema for prepare-cluster tool input.
  */
@@ -116,6 +121,7 @@ export const jsonSchemas = {
   tagImage: tagImageJsonSchema,
   pushImage: pushImageJsonSchema,
   generateK8sManifests: generateK8sManifestsJsonSchema,
+  validateDeploymentArtifacts: validateDeploymentArtifactsJsonSchema,
   prepareCluster: prepareClusterJsonSchema,
   verifyDeploy: verifyDeployJsonSchema,
   ops: opsJsonSchema,

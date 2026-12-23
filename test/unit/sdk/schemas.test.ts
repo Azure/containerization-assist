@@ -222,8 +222,8 @@ describe('JSON Schema generation', () => {
   });
 
   describe('schema count', () => {
-    it('exports exactly 11 schemas', () => {
-      expect(Object.keys(jsonSchemas)).toHaveLength(11);
+    it('exports exactly 12 schemas', () => {
+      expect(Object.keys(jsonSchemas)).toHaveLength(12);
     });
 
     it('includes all expected schema names', () => {
@@ -236,6 +236,7 @@ describe('JSON Schema generation', () => {
         'tagImage',
         'pushImage',
         'generateK8sManifests',
+        'validateDeploymentArtifacts',
         'prepareCluster',
         'verifyDeploy',
         'ops',

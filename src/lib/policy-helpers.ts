@@ -104,7 +104,7 @@ export async function validateContentAgainstPolicy(
   const warnings: PolicyViolation[] = policyResult.warnings.map(mapRegoPolicyViolation);
   const suggestions: PolicyViolation[] = policyResult.suggestions.map(mapRegoPolicyViolation);
 
-  const passed = violations.length === 0;
+  const passed = policyResult.allow && violations.length === 0;
 
   const totalRules =
     (policyResult.summary?.total_violations || 0) +

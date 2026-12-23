@@ -8,7 +8,7 @@ Tools for generating Kubernetes manifests, preparing clusters, and verifying dep
 
 ## `generate-k8s-manifests` — Manifest Generation
 
-Gathers insights and returns a structured plan with requirements for Kubernetes, Helm, ACA, or Kustomize manifest creation. The AI uses this plan to write the actual manifest files. Policies are evaluated during generation. Supports two modes: repository analysis (generate from source) and ACA conversion (convert Azure Container Apps YAML to Kubernetes).
+Gathers insights and returns a structured plan with requirements for Kubernetes, Helm, ACA, or Kustomize manifest creation. The AI uses this plan to write the actual manifest files. Configured policies can supply generation defaults. Supports two modes: repository analysis (generate from source) and ACA conversion (convert Azure Container Apps YAML to Kubernetes).
 
 | Input | Required | Description |
 | --- | --- | --- |
@@ -35,7 +35,38 @@ Gathers insights and returns a structured plan with requirements for Kubernetes,
 
 > Provide either `repositoryPath` + `modulePath` (generate from source) or `acaManifest` (convert ACA manifest), not both.
 
-**Output**: Manifest plan with repository info, security considerations, resource management, best practices, knowledge matches, and policy validation results.
+**Output**: Manifest plan with repository info, security considerations, resource management, best practices, and knowledge matches.
+
+## `validate-deployment-artifacts` — Offline checks before apply
+
+Pass the **final rendered YAML** to the MCP tool or the SDK. For example, save `helm template` or `kubectl kustomize` output as `rendered.yaml`, then:
+
+```js
+import { readFile } from 'node:fs/promises';
+import { validateDeploymentArtifacts } from 'containerization-assist-mcp/sdk';
+
+const result = await validateDeploymentArtifacts({
+  renderedYaml: await readFile('rendered.yaml', 'utf8'),
+  target: {
+    namespace: 'orders', sku: 'Standard', nodeOperatingSystems: ['linux'],
+    noLatestV2: { mode: 'enforce', excludedNamespaces: ['sandbox'] },
+    probesV2: { mode: 'warn', required: ['readinessProbe', 'livenessProbe'], excludedImages: ['registry.example.com/sidecars/*'] },
+    podSecurity: { mode: 'enforce', level: 'baseline' },
+    defaultRequests: { enabled: true }, defaultTopology: { enabled: false },
+  },
+  imageOperatingSystems: { 'registry.example.com/orders:v1': ['linux'] },
+});
+if (!result.ok) throw new Error(result.error);
+console.log(result.value.findings);
+```
+
+Replace the example assignments with facts for **one namespace**. Minimal target: `{ namespace: 'orders', sku: 'unknown' }`. Omit unobserved, unsupported-version or unresolved assignments (including label selectors/exemptions). Use `off` only when known disabled. OS lists are complete observations for the exact reference or target, not guesses from image names. No `az`, registry, kubeconfig or cluster connection is needed.
+
+The report counts resources and inspected pod specs. Findings identify the resource, field pointer, rule and source. An `admission/fail` predicts a policy violation on the pod, including pods a controller will create. `mutation/expected` predicts a change; `unknown` identifies a missing fact; `not-applicable` identifies an inactive/excluded check. `ok` means evaluation completed. Review the findings before applying. Treat `organizationPolicy.passed: false` as a block even when the policy supplied no diagnostic messages.
+
+For MCP, set `workspacePath` to the repository root so project Rego policies are discovered even when the server runs elsewhere. MCP evaluates discovered policies against the supplied bundle text and returns an error if it cannot read an explicit `CUSTOM_POLICY_PATH` or load the evaluator. The direct SDK executor has no Rego context.
+
+Coverage includes v1 Pods/ReplicationControllers, apps/v1 controllers and batch/v1 Jobs/CronJobs, including multi-document streams and v1 Lists. Checks cover v2 no-latest and probe predicates, selected Baseline/Restricted fields, OS compatibility, missing resource pairs/Deployment topology defaults and workload-identity pod labels/ServiceAccount references. This is not exhaustive Kubernetes schema, PSS or quantity validation. It does not discover assignments, dry-run admission, resolve registry manifests, verify FICs, or test application access.
 
 ---
 
