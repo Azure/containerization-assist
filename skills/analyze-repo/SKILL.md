@@ -66,7 +66,7 @@ unset — do not invent.
 | File | Extract |
 |---|---|
 | `package.json` | `language` = `typescript` if `typescript` in devDeps or `tsconfig.json` exists, else `javascript`; `framework` from deps (`express`, `next`, `nestjs`, `fastify`, `koa`, `react`, etc.); `frameworkVersion` from dep range; `dependencies` = keys of `dependencies` + `devDependencies`; `languageVersion` from `engines.node`; `entryPoint` from `main` or `scripts.start`; `ports` from any literal port in `scripts.start`. `buildSystem.type` = `npm` / `yarn` / `pnpm` based on lockfile sibling. |
-| `pom.xml` | `language` = `java`; `framework` from `<artifactId>` patterns (`spring-boot-starter*` → `Spring Boot`); `languageVersion` from `<maven.compiler.source>` or `<java.version>`; `dependencies` = `<groupId>:<artifactId>` list; `buildSystem.type` = `maven`. |
+| `pom.xml` | `language` = `java`; `framework` from `<artifactId>` patterns (`spring-boot-starter*` → `Spring Boot`); `languageVersion` from `<java.version>`, `<maven.compiler.release>`, `<maven.compiler.source>` or `<maven.compiler.target>`; `packaging` from `<packaging>` (Maven default `jar`); artifact `entryPoint` from `<build><finalName>` or `<artifactId>-<version>` (including a declared parent version), with `.jar`, `.war` or `.ear` as appropriate; `dependencies` = `<groupId>:<artifactId>` list; `buildSystem.type` = `maven`. Aggregator POMs have no executable entry point. |
 | `build.gradle[.kts]` | `language` = `java` (or `kotlin` if `.kts` + kotlin plugin); `framework` from `plugins { id 'org.springframework.boot' }` etc.; `languageVersion` from `sourceCompatibility` / `jvmToolchain`; `dependencies` = the strings inside `implementation '…'` / `api '…'`; `buildSystem.type` = `gradle`. |
 | `requirements.txt` | `language` = `python`; `dependencies` = one per line stripped of version pin; `framework` from deps (`flask`, `django`, `fastapi`, `tornado`); `buildSystem.type` = `pip`. |
 | `pyproject.toml` | `language` = `python`; read `[project] dependencies`, `[tool.poetry.dependencies]`, or `[tool.pdm]`; `framework` from deps; `languageVersion` from `requires-python`; `buildSystem.type` = `poetry` / `pdm` / `setuptools` based on `[build-system].build-backend`. |
@@ -79,6 +79,14 @@ unset — do not invent.
 
 ### Step 4 — Group configs into modules
 
+For Maven, reread the complete packaging/build sections if the scan was truncated.
+The parser supports literal final names and `${project.artifactId}` / `${project.version}`.
+Include any classifier configured on the Maven WAR plugin or its `default-war` execution.
+If other expressions, inherited build settings or active profiles affect the filename,
+confirm the effective POM/build output instead of inventing an artifact name.
+A WAR filename does not imply `java -jar`: inspect servlet APIs, application-server
+requirements and context path. Forward `packaging` and `entryPoint` to Dockerfile planning.
+
 - Group parsed configs by **directory of the config file**.
 - Each directory with ≥ 1 parsed config becomes one `ModuleInfo` with:
   - `name` = basename of directory
@@ -89,7 +97,7 @@ unset — do not invent.
   - `buildSystems` = list of `{ type, languageVersion? }` (one per parsed
     config in the dir)
   - `dependencies` = combined dependency list (deduped)
-  - `ports`, `entryPoint`
+  - `ports`, `entryPoint`, `packaging`
 - `isMonorepo` = `modules.length > 1`.
 
 ### Step 5 — Detect databases
@@ -200,6 +208,7 @@ Use these exact headings:
 - **Language:** <language> <languageVersion if present>
 - **Framework:** <framework name + version, or "none detected">
 - **Build system:** <buildSystem.type> (<languageVersion>)
+- **Packaging:** <if detected, e.g. `war`, `jar`, or `pom`>
 - **Entry point:** <entryPoint or "not detected">
 
 ### Dependencies of note

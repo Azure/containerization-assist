@@ -274,6 +274,7 @@ async function analyzeRepositoryDeterministically(
       detectedEnvVars: dedupedEnvVars.length > 0 ? dedupedEnvVars : undefined,
       ports: primaryConfig.ports,
       entryPoint: primaryConfig.entryPoint,
+      packaging: primaryConfig.packaging,
     });
   }
 

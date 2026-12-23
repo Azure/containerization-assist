@@ -18,6 +18,8 @@ the user can write to disk — not a description of one.
 | `language` | yes | `java` \| `dotnet` \| `javascript` \| `typescript` \| `python` \| `go` \| `rust` \| `php` \| `ruby`. |
 | `languageVersion` | recommended | E.g. `21`, `8.0`, `20`, `3.11`. Substituted into the base image tag. |
 | `framework` | optional | E.g. `spring-boot`, `express`, `next`, `django`, `flask`, `asp.net-core`, `gin`. |
+| `packaging` | optional | Build packaging from analysis, such as `jar` or `war`. Preserve the artifact's runtime requirements. |
+| `entryPoint` | optional | Analyzed artifact filename, such as `orders.war`. Confirm its build output directory before copying it. |
 | `environment` | optional | `production` (default) or `development`. |
 | `targetPlatform` | optional | `linux/amd64` (default) or `linux/arm64`. |
 | `detectedDependencies` | optional | Used to choose extra apt/apk packages (e.g. native modules). |
@@ -27,10 +29,13 @@ the user can write to disk — not a description of one.
 ## Prerequisite: analyze-repo
 
 This skill needs `language`, `framework`, `detectedDependencies`, and
-`detectedEnvVars` from the `analyze-repo` skill. If you don't already
-have that output for `<modulePath>` from earlier in this conversation,
-follow the `analyze-repo` skill against `<modulePath>` first, then come
-back.
+`detectedEnvVars`, plus `packaging` and `entryPoint` when available, from the
+`analyze-repo` skill. If you don't already have that output for `<modulePath>`
+from earlier in this conversation, follow the `analyze-repo` skill against
+`<modulePath>` first, then come back.
+
+If the selected module has Maven `pom` packaging, select a deployable application
+module before planning a runtime Dockerfile.
 
 ## Decision: generate or enhance?
 
@@ -57,6 +62,11 @@ The reason this matters: multi-stage drops compilers, SDKs, and source code
 from the final image — typically 70–90% smaller and a smaller attack surface.
 
 ### G2 — Choose the base image(s)
+
+For Maven WARs, establish the required Java and application-server versions before
+using the catalog. A bare JVM is insufficient for a traditional WAR: use the
+compatible app-server fallback in G2.3. Preserve existing runtime requirements;
+do not apply G2.2 modernization or default to Java 21 merely to package a WAR.
 
 **Hard rule: every `FROM` line MUST start with `mcr.microsoft.com/` unless
 the stack appears in the explicit non-MCR list (G2.3) below.**
@@ -340,6 +350,21 @@ Otherwise omit the version label — never hard-code a stale version string.
 Do NOT substitute either key for `org.opencontainers.image.*`.
 
 **Framework-specific tweaks (illustrative, not an allowlist)**
+
+For Maven WAR packaging, copy the actual artifact identified by `build.finalName`
+and preserve its deployment context path. Traditional `javax.servlet` WARs need
+a compatible server such as Tomcat 9; Jakarta WARs need a server matching their
+Jakarta servlet API and Java versions. EJB/full Java EE applications need a full
+application server, not plain Tomcat. Use `java -jar` only when the build confirms
+executable WAR support. The Spring Boot JAR example below does not apply to a
+traditional WAR, even if Spring dependencies are present.
+
+Run the server in the foreground (for Tomcat, `catalina.sh run`), match filesystem
+ownership to the runtime user, and allow writes to its work/temp/log and deployment
+paths as needed, including with a read-only root filesystem. Do not rename to
+`ROOT.war` unless root-context deployment is intended. Use the context path in
+application health checks. Forward `packaging` and `entryPoint` when calling the
+generate-dockerfile MCP tool.
 
 These rows are worked examples of the general rules above — not an
 exhaustive list. For a framework not listed here, apply the same approach:
