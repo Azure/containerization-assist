@@ -1,0 +1,67 @@
+{
+  "apiVersion": "v1",
+  "kind": "Pod",
+  "metadata": {
+    "name": "ca-servlet-war",
+    "namespace": "ca-conformance"
+  },
+  "spec": {
+    "os": { "name": "linux" },
+    "nodeSelector": {
+      "kubernetes.io/os": "linux",
+      "kubernetes.io/arch": "amd64"
+    },
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsNonRoot": true,
+      "runAsUser": 10001,
+      "runAsGroup": 10001,
+      "fsGroup": 10001,
+      "seccompProfile": { "type": "RuntimeDefault" }
+    },
+    "containers": [
+      {
+        "name": "app",
+        "image": "ca-servlet-war:demo",
+        "ports": [{ "name": "http", "containerPort": 8080 }],
+        "env": [{ "name": "DEMO_MESSAGE", "value": "conformance-control" }],
+        "resources": {
+          "requests": { "cpu": "250m", "memory": "256Mi" },
+          "limits": { "cpu": "500m", "memory": "512Mi" }
+        },
+        "securityContext": {
+          "allowPrivilegeEscalation": false,
+          "readOnlyRootFilesystem": true,
+          "capabilities": { "drop": ["ALL"] }
+        },
+        "startupProbe": {
+          "httpGet": { "path": "/demo/health", "port": "http" },
+          "periodSeconds": 2,
+          "failureThreshold": 60
+        },
+        "readinessProbe": {
+          "httpGet": { "path": "/demo/health", "port": "http" },
+          "timeoutSeconds": 3,
+          "periodSeconds": 5
+        },
+        "livenessProbe": {
+          "httpGet": { "path": "/demo/health", "port": "http" },
+          "timeoutSeconds": 3,
+          "periodSeconds": 10
+        },
+        "volumeMounts": [
+          { "name": "tmp", "mountPath": "/tmp" },
+          { "name": "tomcat-temp", "mountPath": "/usr/local/tomcat/temp" },
+          { "name": "tomcat-work", "mountPath": "/usr/local/tomcat/work" },
+          { "name": "tomcat-logs", "mountPath": "/usr/local/tomcat/logs" }
+        ]
+      }
+    ],
+    "volumes": [
+      { "name": "tmp", "emptyDir": { "sizeLimit": "64Mi" } },
+      { "name": "tomcat-temp", "emptyDir": { "sizeLimit": "64Mi" } },
+      { "name": "tomcat-work", "emptyDir": { "sizeLimit": "64Mi" } },
+      { "name": "tomcat-logs", "emptyDir": { "sizeLimit": "64Mi" } }
+    ]
+  }
+}
