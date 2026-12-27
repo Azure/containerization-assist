@@ -14,6 +14,7 @@ import { createLogger } from '@/lib/logger';
 import type { Logger } from 'pino';
 import type { ExtractedPackage } from '@/infra/security/osv-scanner/maven/types';
 import type { OSVBatchResponse, OSVVulnerability } from '@/infra/security/osv-scanner/osv-api';
+import { Success, type Result } from '@/types';
 
 // ---------------------------------------------------------------------------
 // Fixtures — cached responses representing a log4j-core 2.14.1 scan
@@ -112,8 +113,8 @@ const FIXTURE_VULNS: Record<string, OSVVulnerability> = {
 // Mock package extractor — avoids Docker entirely
 jest.mock('@/infra/security/osv-scanner/package-extractor', () => ({
   extractPackagesFromImage: jest
-    .fn<() => Promise<ExtractedPackage[]>>()
-    .mockResolvedValue(FIXTURE_PACKAGES),
+    .fn<() => Promise<Result<ExtractedPackage[]>>>()
+    .mockResolvedValue(Success(FIXTURE_PACKAGES)),
 }));
 
 // Mock Docker socket detection — avoids accessing real Docker socket

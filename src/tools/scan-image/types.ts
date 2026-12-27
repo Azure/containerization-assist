@@ -13,8 +13,7 @@ export const scanImageToolDefinition = {
   },
   chainHints: {
     success:
-      'Security scan passed! Proceed with push-image to push to a registry, or continue with deployment preparation.',
-    failure:
-      'Security scan found vulnerabilities. Use fix-dockerfile to address security issues in your base images and dependencies.',
+      'Check the scan gate before publishing. Proceed with push-image only when passed is true.',
+    failure: 'Review the scan error and resolve it before publishing.',
   },
 } satisfies IToolDefinition;

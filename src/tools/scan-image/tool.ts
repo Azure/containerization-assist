@@ -102,6 +102,8 @@ export interface ScanImageResult {
   }>;
   scanTime: string;
   passed: boolean;
+  /** A completed scan can leave the severity gate unresolved. */
+  thresholdStatus?: 'passed' | 'failed' | 'indeterminate';
 }
 
 /**
@@ -340,7 +342,10 @@ async function handleScanImage(
       }
     }
 
-    const passed = vulnerabilityCount === 0;
+    let thresholdStatus: ScanImageResult['thresholdStatus'] = 'passed';
+    if (vulnerabilityCount > 0) thresholdStatus = 'failed';
+    else if (scanner === 'osv' && scanResult.unknownCount > 0) thresholdStatus = 'indeterminate';
+    const passed = thresholdStatus === 'passed';
 
     // Get knowledge-based remediation guidance for vulnerabilities
     let remediationGuidance: ScanImageResult['remediationGuidance'] = [];
@@ -391,6 +396,7 @@ async function handleScanImage(
       high: scanResult.highCount,
       medium: scanResult.mediumCount,
       low: scanResult.lowCount,
+      unknown: scanResult.unknownCount,
       total: scanResult.totalVulnerabilities,
     });
 
@@ -400,10 +406,14 @@ async function handleScanImage(
         ? ` ${pluralize(remediationGuidance.length, 'remediation')} available.`
         : '';
 
+    const blockedSummary =
+      thresholdStatus === 'indeterminate'
+        ? `OSV cannot evaluate the ${finalSeverityThreshold.toUpperCase()} threshold for findings of unknown severity. Review the listed advisories or rescan with Trivy or Grype before publishing.`
+        : `🔒 Security scan failed (${scanner})${contextLabel}.`;
     const summary = buildStatusSummary(
       passed,
       `🔒 Security scan passed (${scanner})${contextLabel}. ${vulnSummary}.${remediationText}`,
-      `🔒 Security scan failed (${scanner})${contextLabel}. ${vulnSummary}.${remediationText}`,
+      `${blockedSummary} ${vulnSummary}.${remediationText}`,
     );
 
     const vulnerabilityDetails =
@@ -442,6 +452,7 @@ async function handleScanImage(
       ...(vulnerabilityDetails && { vulnerabilityDetails }),
       scanTime: dockerScanResult.scanTime ?? new Date().toISOString(),
       passed,
+      thresholdStatus,
     };
 
     timer.end({

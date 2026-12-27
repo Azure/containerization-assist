@@ -57,7 +57,12 @@ export function formatScanImageNarrative(
 
   // Header
   const icon = result.passed ? '✅' : '❌';
-  const status = result.passed ? 'PASSED' : 'FAILED';
+  const status =
+    result.thresholdStatus === 'indeterminate'
+      ? 'INDETERMINATE'
+      : result.passed
+        ? 'PASSED'
+        : 'FAILED';
   parts.push(`${icon} Security Scan ${status}\n`);
   const scanner = result.scanner ?? 'unknown scanner';
   parts.push(`Scanner: ${scanner}\n`);
@@ -68,6 +73,7 @@ export function formatScanImageNarrative(
     high: result.vulnerabilities.high,
     medium: result.vulnerabilities.medium,
     low: result.vulnerabilities.low,
+    unknown: result.vulnerabilities.unknown,
     total: result.vulnerabilities.total,
   });
   parts.push(`**Vulnerabilities:** ${vulnText}`);
@@ -189,6 +195,10 @@ export function formatScanImageNarrative(
     if (result.passed) {
       parts.push('  → Proceed with image tagging and registry push');
       parts.push('  → Consider deploying to staging environment');
+    } else if (result.thresholdStatus === 'indeterminate') {
+      parts.push(
+        '  → Review the unscored advisories or rescan with Trivy or Grype before publishing',
+      );
     } else {
       parts.push('  → Review and address critical/high vulnerabilities');
       parts.push('  → Use fix-dockerfile to update base images');

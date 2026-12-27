@@ -24,10 +24,10 @@ export async function parseDebianPackages(
   tarBuffer: Buffer,
   filePath: string,
   logger: Logger,
-  release?: string,
+  release: string,
 ): Promise<ExtractedPackage[]> {
   const packages: ExtractedPackage[] = [];
-  const ecosystem = release ? (`Debian:${release}` as const) : 'Debian';
+  const ecosystem = `Debian:${release}`;
 
   try {
     const content = await parseTarStream(tarBuffer, filePath);

@@ -132,6 +132,7 @@ describe('scanImage - Success and Error Scenarios', () => {
       if (result.ok) {
         expect(result.value.success).toBe(true);
         expect(result.value.passed).toBe(true);
+        expect(result.value.thresholdStatus).toBe('passed');
         expect(result.value.vulnerabilities.total).toBe(0);
       }
     });
@@ -169,6 +170,42 @@ describe('scanImage - Success and Error Scenarios', () => {
         expect(result.value.remediationGuidance).toBeDefined();
         expect(result.value.passed).toBe(false); // Should fail with high severity
       }
+    });
+
+    it('fails a known HIGH threshold breach even when another OSV finding is unscored', async () => {
+      mockSecurityScanner.scanImage.mockResolvedValue(
+        createSuccessResult({
+          vulnerabilities: [
+            {
+              id: 'scored',
+              severity: 'HIGH',
+              package: 'a',
+              version: '1',
+              description: 'Scored advisory',
+            },
+            {
+              id: 'unscored',
+              severity: 'UNKNOWN',
+              package: 'b',
+              version: '1',
+              description: 'Unscored advisory',
+            },
+          ],
+          criticalCount: 0,
+          highCount: 1,
+          mediumCount: 0,
+          lowCount: 0,
+          negligibleCount: 0,
+          unknownCount: 1,
+          totalVulnerabilities: 2,
+          scanDate: new Date(),
+        }),
+      );
+      const result = await scanImage({ ...config, scanner: 'osv' }, createMockToolContext());
+      expect(result).toMatchObject({
+        ok: true,
+        value: { passed: false, thresholdStatus: 'failed' },
+      });
     });
 
     it('should skip remediation guidance when AI suggestions disabled but still provide recommendedActions', async () => {
