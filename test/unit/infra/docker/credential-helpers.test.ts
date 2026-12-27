@@ -420,7 +420,7 @@ describe('Docker Credential Helpers Security', () => {
       expect(result.ok).toBe(true);
     });
 
-    it('should strip port from registry hostname', async () => {
+    it('should handle a registry hostname with an explicit port', async () => {
       const result = await getRegistryCredentials('registry.example.com:8080', mockLogger);
 
       expect(result.ok).toBe(true);

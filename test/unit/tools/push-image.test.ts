@@ -166,6 +166,17 @@ describe('push-image tool', () => {
   });
   
   describe('failure scenarios', () => {
+    it('passes through an unconfirmed publication without claiming the push failed', async () => {
+      const unconfirmed = {
+        ok: false as const,
+        error: 'Docker completed the push stream without a manifest digest; publication is unconfirmed.',
+        guidance: { message: 'No manifest digest', details: { publication: 'unconfirmed' } },
+      };
+      fakeDocker.pushImage = async () => unconfirmed;
+      const result = await pushImageTool.handler({ imageId: 'myapp:v1', registry: 'registry.example' }, createMockContext());
+      expect(result).toEqual(unconfirmed);
+    });
+
     it('should return error when imageId is missing', async () => {
       const result = await pushImageTool.handler({} as any, createMockContext());
       
